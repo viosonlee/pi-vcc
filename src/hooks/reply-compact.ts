@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { buildPiVccCustomInstructions } from "../core/compact-args";
 import { DEFAULT_SETTINGS, loadSettingsForContext, type PiVccSettings } from "../core/settings";
+import type { PiVccCompactionDetails } from "../details";
 import {
+  buildReplyCompactInstructions,
   parseReplyCompactCommand,
   readReplyCompactControls,
   REPLY_COMPACT_STATE_TYPE,
@@ -13,7 +14,7 @@ export const REPLY_COMPACT_STATUS_KEY = "pi-vcc-auto";
 interface ReplyCompactState extends ReplyCompactControls {
   replyCount: number;
   compacting: boolean;
-  keepTurns: number | null;
+  keepTurns: number;
 }
 
 const createState = (settings: PiVccSettings): ReplyCompactState => ({
@@ -21,8 +22,8 @@ const createState = (settings: PiVccSettings): ReplyCompactState => ({
   replyCompactThreshold: settings.replyCompactThreshold,
   replyCount: 0,
   compacting: false,
-  // Normalized settings default to 3 explicit turns, so smart keep cannot grow the reply tail.
-  keepTurns: settings.replyCompactKeepTurns ?? null,
+  // This is a maximum; the compaction hook can reduce it for a reply-heavy tail.
+  keepTurns: settings.replyCompactKeepTurns ?? 3,
 });
 
 /** Reply-count policy only; summary generation stays in session_before_compact. */
@@ -88,11 +89,15 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
       // The explicit VCC marker bypasses overrideDefaultCompaction/provider opt-outs,
       // exactly like /pi-vcc, so this path never requests Pi's model summary.
       ctx.compact({
-        customInstructions: buildPiVccCustomInstructions(pending.keepTurns),
-        onComplete: () => {
+        customInstructions: buildReplyCompactInstructions(pending.keepTurns, pending.replyCompactThreshold),
+        onComplete: (result) => {
           if (state !== pending || !pending.compacting) return;
           pending.compacting = false;
-          notify(ctx, "VCC-Auto: compacted with pi-vcc");
+          const details = result?.details as PiVccCompactionDetails | undefined;
+          const retention = details?.compactor === "pi-vcc" ? details.replyRetention : undefined;
+          notify(ctx, retention
+            ? `VCC-Auto: compacted with pi-vcc; kept ${retention.keptUserTurns}/${retention.requestedKeepTurns} user turns`
+            : "VCC-Auto: compacted with pi-vcc");
         },
         onError,
       });

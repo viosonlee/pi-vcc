@@ -4,6 +4,13 @@ All notable changes to `@sting8k/pi-vcc` are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.1]
+
+### Fixes
+
+- **Bound the reply-count compaction tail** — `replyCompactKeepTurns` is now a maximum. If the retained turns contain more assistant replies than the runtime threshold, reduce the kept turns (3 → 2 → 1 → 0 by default). A single over-limit turn is summarized completely; equality is allowed. The decision runs on the persisted live projection, including the triggering reply and excluding old compactions/context-edited-away messages. Manual `keep:N` is unchanged.
+- **Do not unexpectedly drop a within-limit tail** — if there is no older content to summarize, cancel that reply compaction rather than falling back to compact-all. Success notifications report the actual kept/requested turn counts.
+
 ## [0.14.0]
 
 ### Features

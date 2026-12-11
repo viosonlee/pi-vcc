@@ -36,7 +36,7 @@ export interface PiVccSettings {
   replyCompactEnabled: boolean;
   /** Positive safe integer; defaults to 100 assistant replies. */
   replyCompactThreshold: number;
-  /** Kept user turns for reply compaction; omitted defaults to 3, without smart growth. */
+  /** Maximum kept user turns for reply compaction; defaults to 3 and shrinks for an over-limit reply tail. */
   replyCompactKeepTurns?: number;
   /** Write debug snapshot to /tmp/pi-vcc-debug.json on each compaction. */
   debug: boolean;

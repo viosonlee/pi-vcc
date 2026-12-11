@@ -6,6 +6,7 @@ import { normalize } from "../core/normalize";
 import { getSessionGlobalIndexById } from "../core/global-indices";
 import { isSkippedCustom, toLiveMessage, toLlmSafe, toSummaryMessage } from "../core/summary-messages";
 import { parseKeepAndPrompt, PI_VCC_COMPACT_INSTRUCTION } from "../core/compact-args";
+import { parseReplyCompactInstructions, resolveReplyCompactRetention } from "../core/reply-compact";
 import { loadSettingsForContext, type PiVccSettings } from "../core/settings";
 import { calibrateCharsPerToken, estimateMessageContentChars, estimateMessageContentTokens, estimateTokensFromChars } from "../core/token-estimate";
 import type { PiVccCompactionDetails } from "../details";
@@ -490,6 +491,15 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     if (!isPiVcc && typeof provider === "string" &&
         settings.skipForProviders.some((p) => p.toLowerCase() === provider.toLowerCase())) return;
 
+    // Decide reply retention here, after Pi has persisted the triggering assistant
+    // message. Raw history would incorrectly count already-compacted/edited replies.
+    const replyRequest = parseReplyCompactInstructions(customInstructions);
+    const replyRetention = replyRequest ? resolveReplyCompactRetention(
+      collectLiveMessages(branchEntries as any[]).map(({ message }) => message),
+      replyRequest.keepUserTurns,
+      replyRequest.threshold,
+    ) : null;
+
     const calibrationCut = buildOwnCut(branchEntries as any[], 0);
     const calibrationMessageChars = calibrationCut.ok
       ? calibrationCut.messages.reduce(
@@ -509,13 +519,19 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     // Explicit keep:N from the user is always respected (resolver no-ops).
     const smartKeep = resolveSmartKeepUserTurns({
       branchEntries: branchEntries as any[],
-      requestedKeepUserTurns: keepUserTurnsExplicit ? keepUserTurns : null,
+      requestedKeepUserTurns: replyRetention?.keepUserTurns ?? (keepUserTurnsExplicit ? keepUserTurns : null),
       defaultKeepUserTurns: settings.defaultKeepTurns,
       explicit: keepUserTurnsExplicit,
       smartKeepTail: settings.smartKeepTail,
       charsPerToken: tokenEstimate.charsPerToken,
     });
     let ownCut = buildOwnCut(branchEntries as any[], smartKeep.keepUserTurns, settings.skipCustomTypes);
+    // A within-budget tail must not be dropped merely because no older renderable
+    // prefix exists. Only a zero-turn reply decision may compact the whole window.
+    if (replyRetention && replyRetention.keepUserTurns > 0 && ownCut.ok && ownCut.compactAll) {
+      if (ctx.hasUI) ctx.ui.notify("VCC-Auto: nothing to compact outside the kept user turns", "warning");
+      return { cancel: true };
+    }
     // Default path only: rescue autonomous / oversized-tail sessions with a
     // token-budget cut. Explicit keep:N is respected absolutely (no-op here).
     if (ownCut.ok && !keepUserTurnsExplicit) {
@@ -722,6 +738,12 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       previousSummaryUsed: Boolean(preparation.previousSummary),
       reason,
       willRetry,
+      ...(replyRetention ? { replyRetention: {
+        requestedKeepTurns: replyRetention.requestedKeepTurns,
+        keptUserTurns: ownCut.keptUserTurns,
+        keptAssistantReplies: ownCut.keptUserTurns > 0 ? replyRetention.keptAssistantReplies : 0,
+        threshold: replyRetention.threshold,
+      } } : {}),
     };
 
     lastCompactWasPiVcc = isPiVcc;

@@ -1,3 +1,4 @@
+import { buildPiVccCustomInstructions, PI_VCC_COMPACT_INSTRUCTION } from "./compact-args";
 import { isPositiveInteger } from "./settings";
 
 /** Custom (not custom_message): runtime controls never enter the model context or #N space. */
@@ -7,6 +8,54 @@ export interface ReplyCompactControls {
   replyCompactEnabled: boolean;
   replyCompactThreshold: number;
 }
+
+export interface ReplyCompactRequest {
+  keepUserTurns: number;
+  threshold: number;
+}
+
+/** Carry the runtime threshold to the hook, where the triggering message is persisted. */
+export const buildReplyCompactInstructions = (keepUserTurns: number, threshold: number): string =>
+  `${buildPiVccCustomInstructions(keepUserTurns)} reply-threshold:${threshold}`;
+
+export const parseReplyCompactInstructions = (instructions?: string): ReplyCompactRequest | null => {
+  const match = instructions?.trim().match(new RegExp(`^${PI_VCC_COMPACT_INSTRUCTION} keep:(\\d+) reply-threshold:(\\d+)$`));
+  if (!match) return null;
+  const keepUserTurns = Number(match[1]);
+  const threshold = Number(match[2]);
+  if (!Number.isSafeInteger(keepUserTurns) || keepUserTurns < 0 || !isPositiveInteger(threshold)) return null;
+  return { keepUserTurns, threshold };
+};
+
+export interface ReplyCompactRetention {
+  requestedKeepTurns: number;
+  keepUserTurns: number;
+  keptAssistantReplies: number;
+  threshold: number;
+}
+
+/** Largest whole-user-turn tail whose assistant reply count does not exceed the threshold.
+ * Messages must be the current live projection, not the complete raw session history. */
+export const resolveReplyCompactRetention = (
+  messages: readonly { role: string }[],
+  requestedKeepTurns: number,
+  threshold: number,
+): ReplyCompactRetention => {
+  const repliesByTail = [0];
+  let replies = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "assistant") replies++;
+    if (messages[i].role === "user") repliesByTail.push(replies);
+  }
+  let keepUserTurns = Math.min(requestedKeepTurns, repliesByTail.length - 1);
+  while (keepUserTurns > 0 && repliesByTail[keepUserTurns] > threshold) keepUserTurns--;
+  return {
+    requestedKeepTurns,
+    keepUserTurns,
+    keptAssistantReplies: repliesByTail[keepUserTurns],
+    threshold,
+  };
+};
 
 export type ReplyCompactCommand =
   | { action: "toggle" }
