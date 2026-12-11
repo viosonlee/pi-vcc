@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { normalizeToolParams, parseToolRequest } from "../core/recall-request";
 import { invalidExpandIndices, openRecallView, runRecall, type RecallPagingHints } from "../core/recall-run";
-import { loadSettings } from "../core/settings";
+import { loadSettingsForContext } from "../core/settings";
 
 export { invalidExpandIndices };
 
@@ -87,7 +87,7 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
         };
       }
       const request = parseToolRequest(params);
-      const view = openRecallView(sessionFile, request.scope, ctx.sessionManager, loadSettings().skipCustomTypes);
+      const view = openRecallView(sessionFile, request.scope, ctx.sessionManager, loadSettingsForContext(ctx).skipCustomTypes);
       const text = runRecall(request, view, TOOL_PAGING_HINTS);
       return { content: [{ type: "text", text }], details: undefined };
     },

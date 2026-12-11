@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export const SETTINGS_PATH_DEFAULT = join(getAgentDir(), "pi-vcc-config.json");
 const settingsPath = (): string => process.env.PI_VCC_CONFIG_PATH ?? SETTINGS_PATH_DEFAULT;
@@ -24,12 +24,20 @@ export interface PiVccSettings {
   summarizeBranches: boolean;
   /**
    * When true (default), pi-vcc boosts the default keep-tail when the current
-   * keep:1 tail is small enough. Specifically: if the estimated tail for keep:1
+   * defaultKeepTurns tail is small enough. Specifically: if that estimated tail
    * is <= MIN_SMART_TAIL_TOKENS (5k), increase keep up to the largest N whose
    * tail stays <= MAX_SMART_TAIL_TOKENS (25k). Explicit `keep:N` from the user
    * is always respected and never adjusted.
    */
   smartKeepTail: boolean;
+  /** Base kept user turns when no explicit keep:N is supplied. */
+  defaultKeepTurns: number;
+  /** Opt-in compaction after a number of assistant message_end events. */
+  replyCompactEnabled: boolean;
+  /** Positive safe integer; defaults to 100 assistant replies. */
+  replyCompactThreshold: number;
+  /** Kept user turns for reply compaction; omitted defaults to 3, without smart growth. */
+  replyCompactKeepTurns?: number;
   /** Write debug snapshot to /tmp/pi-vcc-debug.json on each compaction. */
   debug: boolean;
   /**
@@ -64,6 +72,10 @@ export const DEFAULT_SETTINGS: PiVccSettings = {
   overrideDefaultCompaction: true,
   summarizeBranches: true,
   smartKeepTail: true,
+  defaultKeepTurns: 1,
+  replyCompactEnabled: false,
+  replyCompactThreshold: 100,
+  replyCompactKeepTurns: 3,
   debug: false,
   skipForProviders: [],
   skipCustomTypes: [],
@@ -82,10 +94,39 @@ const readJson = (path: string): Record<string, unknown> | null => {
 const coerceStringArray = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 
-export function loadSettings(): PiVccSettings {
-  const parsed = readJson(settingsPath());
-  if (!parsed || typeof parsed !== "object") return { ...DEFAULT_SETTINGS };
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+export const isPositiveInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+const isKeepTurns = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const readPiVccSettings = (path: string): Record<string, unknown> => {
+  const value = readJson(path)?.["pi-vcc"];
+  return isRecord(value) ? value : {};
+};
+
+/** Dedicated config < agent settings.json < project settings.json. Never writes settings.json. */
+export function loadSettings(cwd?: string): PiVccSettings {
+  const path = settingsPath();
+  // PI_VCC_CONFIG_PATH also isolates agent settings in tests/custom config directories.
+  const dedicated = readJson(path);
+  const parsed = {
+    ...(isRecord(dedicated) ? dedicated : {}),
+    ...readPiVccSettings(join(dirname(path), "settings.json")),
+    ...(cwd ? readPiVccSettings(join(cwd, CONFIG_DIR_NAME, "settings.json")) : {}),
+  };
   const merged = { ...DEFAULT_SETTINGS, ...(parsed as Partial<PiVccSettings>) };
+  merged.replyCompactEnabled = typeof parsed.replyCompactEnabled === "boolean"
+    ? parsed.replyCompactEnabled : DEFAULT_SETTINGS.replyCompactEnabled;
+  merged.replyCompactThreshold = isPositiveInteger(parsed.replyCompactThreshold)
+    ? parsed.replyCompactThreshold : DEFAULT_SETTINGS.replyCompactThreshold;
+  merged.defaultKeepTurns = isKeepTurns(parsed.defaultKeepTurns)
+    ? parsed.defaultKeepTurns : DEFAULT_SETTINGS.defaultKeepTurns;
+  merged.replyCompactKeepTurns = isKeepTurns(parsed.replyCompactKeepTurns)
+    ? parsed.replyCompactKeepTurns : DEFAULT_SETTINGS.replyCompactKeepTurns;
   // A blind spread would leak a malformed array value (e.g. a bare string,
   // where .includes becomes substring matching) into the provider check.
   merged.skipForProviders = coerceStringArray(parsed.skipForProviders);
@@ -96,6 +137,10 @@ export function loadSettings(): PiVccSettings {
   ];
   return merged;
 }
+
+/** Honor Pi's project trust; minimal contexts without a trust accessor use agent config only. */
+export const loadSettingsForContext = (ctx: { cwd?: string; isProjectTrusted?: () => boolean }): PiVccSettings =>
+  loadSettings(ctx.isProjectTrusted?.() === true ? ctx.cwd : undefined);
 
 /**
  * Ensure the config file (Pi's agent dir, or PI_VCC_CONFIG_PATH) exists with default keys.

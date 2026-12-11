@@ -2,7 +2,7 @@ import type { ExtensionAPI, SessionEntry, SessionMessageEntry } from "@earendil-
 import { buildSessionProjection } from "@earendil-works/pi-coding-agent";
 import { getSessionGlobalIndexById } from "../core/global-indices";
 import { collectLiveMessages } from "./before-compact";
-import { loadSettings } from "../core/settings";
+import { loadSettingsForContext } from "../core/settings";
 import { isSkippedCustom, toLiveMessage, toSummaryMessage } from "../core/summary-messages";
 import { compileRanked } from "../core/summarize";
 import { DEFAULT_CHARS_PER_TOKEN } from "../core/token-estimate";
@@ -16,7 +16,7 @@ export const registerBeforeTreeHook = (pi: ExtensionAPI) => {
   pi.on("session_before_tree", ({ preparation, signal }, ctx) => {
     const { entriesToSummarize, userWantsSummary, customInstructions, replaceInstructions } = preparation;
     if (!userWantsSummary || customInstructions !== undefined || replaceInstructions || entriesToSummarize.length === 0) return;
-    const settings = loadSettings();
+    const settings = loadSettingsForContext(ctx);
     if (settings.summarizeBranches !== true) return;
     if (signal.aborted) return { cancel: true };
 

@@ -45,14 +45,38 @@ Or try without installing:
 pi -e https://github.com/sting8k/pi-vcc
 ```
 
+### This fork: v0.14.0
+
+The reply-count feature is released on [viosonlee/pi-vcc](https://github.com/viosonlee/pi-vcc/tree/v0.14.0) as a Git tag, not as a new version of the upstream npm package:
+
+```bash
+pi install git:github.com/viosonlee/pi-vcc@v0.14.0
+```
+
+Before loading it, remove any other compaction extension (for example `pi remove npm:pi-smart-compact`) to avoid competing hooks. After installing in an existing Pi instance, use `/reload` or start a new session.
+
 ## Usage
 
 pi-vcc runs automatically when your context window fills up, or on demand:
 
-- `/pi-vcc` compacts now, keeping the last user turn.
+- `/pi-vcc` compacts now, keeping `defaultKeepTurns` (1 by default).
 - `/pi-vcc keep:N [prompt]` keeps the last `N` user turns (`keep:0` compacts everything) and sends the optional prompt to the agent afterwards.
 
-With the default `keep:1`, a small tail is grown automatically (see `smartKeepTail`). To leave `/compact` and automatic compactions to Pi core, set `overrideDefaultCompaction: false`.
+With the default kept tail, a small tail is grown automatically (see `smartKeepTail`). To leave `/compact` and context-window automatic compactions to Pi core, set `overrideDefaultCompaction: false`.
+
+### Reply-count auto-compaction
+
+Opt in to compacting after a number of assistant replies, using the same deterministic VCC pipeline. By default, each reply-count trigger keeps the last **3 user turns**, including all assistant replies and tool results in those turns; smart keep does not grow this tail.
+
+- `/pi-vcc-auto` toggles ON/OFF; `/pi-vcc-auto on` and `off` set it explicitly.
+- `/pi-vcc-auto 50` sets the threshold to 50 replies and enables it (positive integers only).
+- `/pi-vcc-auto reset` clears the count without changing the controls.
+
+While enabled, the status line shows `VCC-Auto: 18/100`; OFF clears it. Every finalized assistant message counts, including tool-calling replies, not just the final answer to a user. OFF pauses counting; ON resumes it. The count resets before each trigger and on session start/resume/reload/fork or `/tree` navigation. Replies during an in-flight reply compaction are ignored to prevent reentry.
+
+Commands save the switch and threshold in custom entries on the active session branch, overriding file config when that branch is restored. The counter is not persisted. This trigger always uses VCC, even with `overrideDefaultCompaction: false` or a skipped provider.
+
+Compaction starts immediately through Pi's manual compaction API, which **ends the active agent run** rather than resuming it like Pi's context-window auto-compaction. On a tool-calling reply this can interrupt the pending tool work. Pi may also report “Nothing to compact yet” on a short session (see below); the counter still starts a new cycle.
 
 When you switch branches in `/tree` and select **Summarize**, pi-vcc writes the branch summary without a model call. Pi still requires a selected model to start summarization, and **Summarize with custom prompt** uses that model. Set `summarizeBranches: false` to leave branch summaries to Pi.
 
@@ -152,13 +176,17 @@ No step calls a model, and token counts are estimated from the session's own num
 
 ## Config
 
-Config lives at `pi-vcc-config.json` in Pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR` if set) and is created with these defaults on first load:
+Config lives at `pi-vcc-config.json` in Pi's agent directory (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR` if set) and is created with these defaults on first load. You can also put options under `"pi-vcc"` in agent `settings.json` or project `.pi/settings.json`: project overrides agent settings, which override the dedicated config. Project settings are honored only when Pi trusts the project. Existing Pi settings files are never rewritten.
 
 ```json
 {
   "overrideDefaultCompaction": true,
   "summarizeBranches": true,
   "smartKeepTail": true,
+  "defaultKeepTurns": 1,
+  "replyCompactEnabled": false,
+  "replyCompactThreshold": 100,
+  "replyCompactKeepTurns": 3,
   "debug": false,
   "skipForProviders": [],
   "skipCustomTypes": [],
@@ -166,13 +194,31 @@ Config lives at `pi-vcc-config.json` in Pi's agent directory (`~/.pi/agent`, or 
 }
 ```
 
-- **`overrideDefaultCompaction`** *(default `true`)*: pi-vcc handles `/pi-vcc`, `/compact` and automatic compactions. With `false` it only handles `/pi-vcc`. Existing config files keep their value.
+- **`overrideDefaultCompaction`** *(default `true`)*: pi-vcc handles `/pi-vcc`, `/compact` and context-window automatic compactions. With `false` it only handles explicit VCC requests (`/pi-vcc` and enabled reply-count triggers). Existing config files keep their value.
 - **`summarizeBranches`** *(default `true`)*: pi-vcc writes the summary for the plain **Summarize** choice in `/tree`. With `false` Pi's model writes it.
-- **`smartKeepTail`** *(default `true`)*: if the `keep:1` tail is under 5k tokens, keep as many turns as fit in 25k. This is pi-vcc's own limit; Pi's `compaction.keepRecentTokens` does not change it. An explicit `keep:N` is always respected.
+- **`smartKeepTail`** *(default `true`)*: if the default kept tail is under 5k tokens, keep as many turns as fit in 25k. This is pi-vcc's own limit; Pi's `compaction.keepRecentTokens` does not change it. An explicit `keep:N` is always respected.
+- **`defaultKeepTurns`** *(default `1`)*: nonnegative integer, the base kept turns without explicit `keep:N`; smart keep can grow it. `0` compacts everything.
+- **`replyCompactEnabled`** *(default `false`)*: enable reply-count auto-compaction.
+- **`replyCompactThreshold`** *(default `100`)*: positive safe integer, assistant replies per trigger.
+- **`replyCompactKeepTurns`** *(default `3`)*: nonnegative safe integer, kept user turns for a reply-count trigger (`0` compacts everything), bypassing smart keep. Omit it to keep 3 turns; an explicit value overrides this default. Normal VCC compactions still use `defaultKeepTurns` and `smartKeepTail`.
 - **`debug`** *(default `false`)*: write details of each compaction (message counts, cut, sections, token calibration) to `/tmp/pi-vcc-debug.json`.
 - **`skipForProviders`** *(default `[]`)*: providers for which pi-vcc steps aside, so another compaction extension can handle them. Compared case-insensitively with Pi's provider id (see `/model`; Grok is `xai`). Checked on every compaction; `/pi-vcc` always runs.
 - **`skipCustomTypes`** *(default `[]`)*: `customType` values of `custom_message` entries to leave out of the summary and of `vcc_recall`, for per-turn boilerplate other extensions inject (skill cards, guidance blocks). Exact, case-sensitive match; look for `"type":"custom_message"` in your session file to find the value. Only the summary input changes, not the cut.
 - **`trackCommands`** *(default `[]`)*: commands to remember across compactions, listed in a `[Tracked Commands]` section. Any command or prefix works: `["ssh", "kubectl", "docker"]`, `["psql", "./deploy.sh"]`, or `"gh pr"` (matches `gh pr merge`, not `gh run`). Each entry is the command as written, up to the next shell separator outside quotes, with any `sudo`/`env`/`VAR=` prefix kept; the 10 most recent per command are kept. Only `bash` calls are read, and only `ssh` remote commands are looked into, not `sh -c` or `docker exec`. Empty = off.
+
+For example, in `~/.pi/agent/settings.json` or `.pi/settings.json` (merge this block with your existing settings):
+
+```json
+{
+  "pi-vcc": {
+    "replyCompactEnabled": true,
+    "replyCompactThreshold": 100,
+    "replyCompactKeepTurns": 3
+  }
+}
+```
+
+To test a local checkout without installing, run `pi -e ./index.ts` from the repository, then `/pi-vcc-auto 50`. Avoid loading the installed package and local checkout together; use `/reload` after changing local code.
 
 ## Benchmarks
 

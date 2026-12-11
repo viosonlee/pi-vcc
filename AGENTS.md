@@ -24,6 +24,7 @@ Pi depends on its own packages with carets, so pinning only `pi-coding-agent` pu
 
 - `index.ts`: registers everything below.
 - `src/hooks/before-compact.ts`: the compaction hook: which messages are live, where to cut, smart keep-tail.
+- `src/hooks/reply-compact.ts`: opt-in reply-count policy, branch-local runtime controls and status; requests the same hook through Pi's manual compaction API (abort-first, not auto-continuation). Pi 1.x switches emit `session_start`, not `session_switch`.
 - `src/core/`: summary pipeline (`normalize` → `filter-noise` → `build-sections` → `brief`/`rank` → `format`, driven by `summarize.ts`), recall (`recall-request.ts` parses the call, `recall-run.ts` runs it, `search-entries.ts` ranks), settings.
 - `src/core/nested-calls.ts`: the calls a tool made itself (a codemode script's `tools.*` calls), read from Pi's `nestedCalls` record on its result. Summary sections and recall treat them like direct calls; read tool calls through this module so they are not missed.
 - `src/core/global-indices.ts`: the one counting rule for `#N`. A message an extension added (`custom_message`) is not counted; recall and summaries reach it through the `#N` of the entry it came after, found by its `parentId` chain. One with no shown entry before it (a handoff note that opens a session) takes the first shown entry after it.
@@ -36,6 +37,6 @@ Pi depends on its own packages with carets, so pinning only `pi-coding-agent` pu
 - `#N` refs in summaries are session-wide entry indices that `vcc_recall` resolves. Any change to which entries are indexed must keep them stable.
 - Agents act on recall and summary text (headers, hint lines, `Ignored:` notes). Treat it as an interface: change it on purpose, and update the tests that pin it.
 - The smart keep-tail limit (25k) is pi-vcc's own and does not follow Pi's `compaction.keepRecentTokens`.
-- Tests that read settings set `PI_VCC_CONFIG_PATH` to a temp file, never the user's config. `tests/real-sessions.test.ts` runs only when `~/.pi/agent/sessions` exists.
+- Tests that read settings set `PI_VCC_CONFIG_PATH` to a temp file, never the user's config. The override also roots the agent `settings.json` layer in that temp directory; pass a temp `cwd` for project settings. `tests/real-sessions.test.ts` runs only when `~/.pi/agent/sessions` exists.
 - `research/` is git-ignored local data (real sessions, replays). Never commit it or quote session content in commits or PRs.
 - Note user-facing changes in `CHANGELOG.md` under `[Unreleased]`.

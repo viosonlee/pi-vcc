@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { parseCommandRequest } from "../core/recall-request";
 import { openRecallView, runRecall, type RecallPagingHints } from "../core/recall-run";
 import { RECALL_COMMAND_TYPE } from "../core/global-indices";
-import { loadSettings } from "../core/settings";
+import { loadSettingsForContext } from "../core/settings";
 
 const scopeArg = (scope: string) => (scope === "all" ? " scope:all" : "");
 
@@ -23,7 +23,7 @@ export const registerVccRecallCommand = (pi: ExtensionAPI) => {
         return;
       }
       const request = parseCommandRequest(args);
-      const view = openRecallView(sessionFile, request.scope, ctx.sessionManager, loadSettings().skipCustomTypes);
+      const view = openRecallView(sessionFile, request.scope, ctx.sessionManager, loadSettingsForContext(ctx).skipCustomTypes);
       const content = runRecall(request, view, COMMAND_PAGING_HINTS);
       pi.sendMessage({ customType: RECALL_COMMAND_TYPE, content, display: true }, { triggerTurn: true });
     },

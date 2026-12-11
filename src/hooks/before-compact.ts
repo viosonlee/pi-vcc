@@ -6,7 +6,7 @@ import { normalize } from "../core/normalize";
 import { getSessionGlobalIndexById } from "../core/global-indices";
 import { isSkippedCustom, toLiveMessage, toLlmSafe, toSummaryMessage } from "../core/summary-messages";
 import { parseKeepAndPrompt, PI_VCC_COMPACT_INSTRUCTION } from "../core/compact-args";
-import { loadSettings, type PiVccSettings } from "../core/settings";
+import { loadSettingsForContext, type PiVccSettings } from "../core/settings";
 import { calibrateCharsPerToken, estimateMessageContentChars, estimateMessageContentTokens, estimateTokensFromChars } from "../core/token-estimate";
 import type { PiVccCompactionDetails } from "../details";
 import type { CompactionReason } from "../types";
@@ -378,6 +378,8 @@ export interface ResolveSmartKeepOptions {
   branchEntries: any[];
   /** Requested keep:N; null when user did not specify (default path). */
   requestedKeepUserTurns: number | null;
+  /** Configured base for the implicit keep path; defaults to 1. */
+  defaultKeepUserTurns?: number;
   /** True when user typed keep:N explicitly — always respected. */
   explicit: boolean;
   /** Setting toggle. */
@@ -418,14 +420,14 @@ const tailTokensForKeep = (branchEntries: any[], keepUserTurns: number, charsPer
 /**
  * Resolve the effective keep:N.
  * - Explicit keep:N from the user is always respected.
- * - smartKeepTail=false → old behavior (default keep:1).
- * - smartKeepTail=true → if keep:1 tail <= minTokens, grow keep to the
+ * - smartKeepTail=false → configured default keep (1 unless changed).
+ * - smartKeepTail=true → if the base tail <= minTokens, grow keep to the
  *   largest N whose tail stays <= maxTokens. Stops at compact-all boundary.
  */
 export const resolveSmartKeepUserTurns = (opts: ResolveSmartKeepOptions): ResolveSmartKeepResult => {
   const minTokens = opts.minTokens ?? MIN_SMART_TAIL_TOKENS;
   const maxTokens = opts.maxTokens ?? MAX_SMART_TAIL_TOKENS;
-  const baseKeep = opts.requestedKeepUserTurns ?? 1;
+  const baseKeep = opts.requestedKeepUserTurns ?? opts.defaultKeepUserTurns ?? 1;
 
   if (opts.explicit || !opts.smartKeepTail) {
     return { keepUserTurns: baseKeep, smartAdjusted: false, fromKeep: baseKeep };
@@ -473,7 +475,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
   pi.on("session_before_compact", (event, ctx) => {
     const { preparation, branchEntries, customInstructions } = event;
     const { reason, willRetry } = readCompactionEventContext(event);
-    const settings = loadSettings();
+    const settings = loadSettingsForContext(ctx);
 
     // Always handle explicit /pi-vcc marker.
     // Otherwise, only handle when user opted in via settings.
@@ -508,6 +510,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const smartKeep = resolveSmartKeepUserTurns({
       branchEntries: branchEntries as any[],
       requestedKeepUserTurns: keepUserTurnsExplicit ? keepUserTurns : null,
+      defaultKeepUserTurns: settings.defaultKeepTurns,
       explicit: keepUserTurnsExplicit,
       smartKeepTail: settings.smartKeepTail,
       charsPerToken: tokenEstimate.charsPerToken,
