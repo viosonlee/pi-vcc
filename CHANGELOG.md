@@ -4,6 +4,13 @@ All notable changes to `@sting8k/pi-vcc` are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.2]
+
+### Fixes
+
+- Reply-count compaction now waits for tool results and submits a native `turn_end` compaction entry. This prevents interrupted tools and lets Pi continue active tasks without an extra prompt. Completed tasks stay stopped and user cancellation is respected.
+- Failed, aborted and length-truncated replies no longer advance the counter. Pending edits and injected messages from other extensions defer the cut. The configured reply limit and whole-turn retention policy still apply.
+
 ## [0.14.1]
 
 ### Fixes

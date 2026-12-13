@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 import { buildSessionProjection } from "@earendil-works/pi-coding-agent";
 import { writeFileSync } from "fs";
 import { compileRanked } from "../core/summarize";
@@ -462,18 +462,16 @@ const REASON_MESSAGES: Record<OwnCutCancelReason, string> = {
   too_few_live_messages: "pi-vcc: Too few messages to compact",
 };
 
-export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
-  // Filter old auto-continue markers out of the LLM context payload (matched by
-  // customType ONLY); see AUTO_CONTINUE_CUSTOM_TYPE.
-  pi.on("context", (event) => {
-    const messages = event.messages.filter((message) => {
-      if (message.role !== "custom") return true;
-      return message.customType !== AUTO_CONTINUE_CUSTOM_TYPE;
-    });
-    if (messages.length !== event.messages.length) return { messages };
-  });
+type CompactionInput = Pick<SessionBeforeCompactEvent, "branchEntries" | "customInstructions"> & {
+  reason?: CompactionReason;
+  willRetry?: boolean;
+  preparation: Pick<SessionBeforeCompactEvent["preparation"], "tokensBefore" | "previousSummary"> & {
+    fileOps?: SessionBeforeCompactEvent["preparation"]["fileOps"];
+  };
+};
 
-  pi.on("session_before_compact", (event, ctx) => {
+/** Shared deterministic summary builder. Reply boundaries have no core preparation or manual callbacks. */
+export function buildVccCompaction(event: CompactionInput, ctx: ExtensionContext) {
     const { preparation, branchEntries, customInstructions } = event;
     const { reason, willRetry } = readCompactionEventContext(event);
     const settings = loadSettingsForContext(ctx);
@@ -481,7 +479,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     // Always handle explicit /pi-vcc marker.
     // Otherwise, only handle when user opted in via settings.
     const { isPiVcc, keepUserTurns, keepUserTurnsExplicit, followUpPrompt } = parseCompactionInstructions(customInstructions);
-    pendingFollowUpPrompt = null;
+    const replyRequest = parseReplyCompactInstructions(customInstructions);
+    if (!replyRequest) pendingFollowUpPrompt = null;
     if (!isPiVcc && !settings.overrideDefaultCompaction) return;
     // Provider-level opt-out (#27): defer to the provider's own compaction
     // (e.g. remote compaction via pi-codex-compaction). Checked at call time
@@ -493,7 +492,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
 
     // Decide reply retention here, after Pi has persisted the triggering assistant
     // message. Raw history would incorrectly count already-compacted/edited replies.
-    const replyRequest = parseReplyCompactInstructions(customInstructions);
     const replyRetention = replyRequest ? resolveReplyCompactRetention(
       collectLiveMessages(branchEntries as any[]).map(({ message }) => message),
       replyRequest.keepUserTurns,
@@ -567,7 +565,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       }
       const userIndices = liveRoles.reduce<number[]>((acc, r, i) => (r === "user" ? (acc.push(i), acc) : acc), []);
 
-      pendingFollowUpPrompt = null;
       const fallbackToCore = !isPiVcc && (reason === "overflow" || willRetry);
       dbg(settings, {
         cancelled: !fallbackToCore,
@@ -611,7 +608,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       return { cancel: true };
     }
 
-    pendingFollowUpPrompt = followUpPrompt;
+    if (!replyRequest) pendingFollowUpPrompt = followUpPrompt;
     // Filter user-declared customTypes right before summarizer input
     // (skipCustomTypes). Cut selection, token calibration, firstKeptEntryId
     // and kept-user-turn counting are already fixed upstream — this only
@@ -647,7 +644,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       (sum: number, e: any) => sum + estimateMessageContentChars(e.message?.content),
       0,
     );
-    lastStats = {
+    if (!replyRequest) lastStats = {
       summarized: agentMessages.length,
       kept: keptEntries.length,
       keptUserTurns: ownCut.keptUserTurns,
@@ -688,10 +685,10 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       messages,
       sourceIndices,
       previousSummary: preparation.previousSummary,
-      fileOps: {
+      fileOps: preparation.fileOps ? {
         readFiles: [...preparation.fileOps.read],
         modifiedFiles: [...preparation.fileOps.written, ...preparation.fileOps.edited],
-      },
+      } : undefined,
       trackCommands: settings.trackCommands,
       ranking: {
         maxBriefChars: Math.round(RANKED_BRIEF_BUDGET_TOKENS * tokenEstimate.charsPerToken),
@@ -746,7 +743,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       } } : {}),
     };
 
-    lastCompactWasPiVcc = isPiVcc;
+    if (!replyRequest) lastCompactWasPiVcc = isPiVcc;
 
     return {
       compaction: {
@@ -756,7 +753,20 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         firstKeptEntryId,
       },
     };
+}
+
+export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
+  // Filter old auto-continue markers out of the LLM context payload (matched by
+  // customType ONLY); see AUTO_CONTINUE_CUSTOM_TYPE.
+  pi.on("context", (event) => {
+    const messages = event.messages.filter((message) => {
+      if (message.role !== "custom") return true;
+      return message.customType !== AUTO_CONTINUE_CUSTOM_TYPE;
+    });
+    if (messages.length !== event.messages.length) return { messages };
   });
+
+  pi.on("session_before_compact", buildVccCompaction);
 
   // Fire success toast for /compact path only (delayed to let UI settle).
   // /pi-vcc path uses its own onComplete callback in the command handler.

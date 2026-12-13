@@ -1,6 +1,6 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getLatestCompactionEntry, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_SETTINGS, loadSettingsForContext, type PiVccSettings } from "../core/settings";
-import type { PiVccCompactionDetails } from "../details";
+import { buildVccCompaction } from "./before-compact";
 import {
   buildReplyCompactInstructions,
   parseReplyCompactCommand,
@@ -13,7 +13,6 @@ export const REPLY_COMPACT_STATUS_KEY = "pi-vcc-auto";
 
 interface ReplyCompactState extends ReplyCompactControls {
   replyCount: number;
-  compacting: boolean;
   keepTurns: number;
 }
 
@@ -21,12 +20,11 @@ const createState = (settings: PiVccSettings): ReplyCompactState => ({
   replyCompactEnabled: settings.replyCompactEnabled,
   replyCompactThreshold: settings.replyCompactThreshold,
   replyCount: 0,
-  compacting: false,
   // This is a maximum; the compaction hook can reduce it for a reply-heavy tail.
   keepTurns: settings.replyCompactKeepTurns ?? 3,
 });
 
-/** Reply-count policy only; summary generation stays in session_before_compact. */
+/** Only propose compaction at a completed turn boundary, after tools have finished. */
 export const registerReplyCompact = (pi: ExtensionAPI) => {
   let state = createState(DEFAULT_SETTINGS);
 
@@ -57,52 +55,56 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
   pi.on("session_shutdown", (_event, ctx) => {
-    state = createState(DEFAULT_SETTINGS); // Invalidate callbacks from the old session.
+    state = createState(DEFAULT_SETTINGS);
     updateStatus(ctx);
   });
 
   pi.on("message_end", (event, ctx) => {
-    if (event.message?.role !== "assistant" || !state.replyCompactEnabled || state.compacting) return;
+    const message = event.message;
+    if (!state.replyCompactEnabled || message?.role !== "assistant" ||
+        message.stopReason === "aborted" || message.stopReason === "error" || message.stopReason === "length") return;
     state.replyCount++;
-    if (state.replyCount < state.replyCompactThreshold) {
+    updateStatus(ctx);
+  });
+
+  pi.on("turn_end", (event, ctx) => {
+    if (!state.replyCompactEnabled || state.replyCount < state.replyCompactThreshold ||
+        event.outcome !== "completed" || ctx.signal?.aborted || event.message.role !== "assistant" ||
+        event.message.stopReason === "length") return;
+
+    // Pi chains proposals. Defer on uncommitted edits or injected messages, which
+    // aren't in getBranch() yet and could be lost by a compact-all. A compaction
+    // already proposed by another handler satisfies this cycle.
+    if (event.entries.some(entry => entry.type === "compaction")) {
+      state.replyCount = 0;
       updateStatus(ctx);
       return;
     }
+    if (event.entries.some(entry => entry.type !== "custom")) return;
 
-    // Reset before requesting compaction. A fresh snapshot also identifies this
-    // request, so a late callback cannot release a newer request in the same session.
-    // Ignore abort-generated/reentrant messages while busy.
-    state = { ...state, replyCount: 0, compacting: true };
+    state.replyCount = 0;
     updateStatus(ctx);
-    const pending = state;
-    const onError = (error: Error) => {
-      if (state !== pending || !pending.compacting) return;
-      pending.compacting = false;
-      const nothing = error.message.startsWith("Nothing to compact") ||
-        error.message === "Already compacted" || error.message === "Compaction cancelled";
-      notify(ctx, nothing ? "VCC-Auto: nothing to compact yet" : `VCC-Auto: compaction failed: ${error.message}`,
-        nothing ? "warning" : "error");
-    };
-
-    notify(ctx, `VCC-Auto: ${pending.replyCompactThreshold} replies; compacting with pi-vcc`);
     try {
-      // The explicit VCC marker bypasses overrideDefaultCompaction/provider opt-outs,
-      // exactly like /pi-vcc, so this path never requests Pi's model summary.
-      ctx.compact({
-        customInstructions: buildReplyCompactInstructions(pending.keepTurns, pending.replyCompactThreshold),
-        onComplete: (result) => {
-          if (state !== pending || !pending.compacting) return;
-          pending.compacting = false;
-          const details = result?.details as PiVccCompactionDetails | undefined;
-          const retention = details?.compactor === "pi-vcc" ? details.replyRetention : undefined;
-          notify(ctx, retention
-            ? `VCC-Auto: compacted with pi-vcc; kept ${retention.keptUserTurns}/${retention.requestedKeepTurns} user turns`
-            : "VCC-Auto: compacted with pi-vcc");
+      const branchEntries = ctx.sessionManager.getBranch();
+      const result = buildVccCompaction({
+        branchEntries,
+        customInstructions: buildReplyCompactInstructions(state.keepTurns, state.replyCompactThreshold),
+        preparation: {
+          previousSummary: getLatestCompactionEntry(branchEntries)?.summary,
+          tokensBefore: ctx.getContextUsage()?.tokens ?? 0,
         },
-        onError,
-      });
+      }, ctx);
+      if (!result?.compaction) return;
+      const { summary, firstKeptEntryId, details } = result.compaction;
+      const retention = details.replyRetention;
+      if (retention) notify(ctx, `VCC-Auto: keeping ${retention.keptUserTurns}/${retention.requestedKeepTurns} user turns`);
+      // Never call ctx.compact() here: it aborts the run. Omit 'continue' so
+      // natural tool follow-ups proceed and final answers stay final.
+      return { entries: [...event.entries, {
+        type: "compaction" as const, summary, firstKeptEntryId: firstKeptEntryId || null, details,
+      }] };
     } catch (error) {
-      onError(error instanceof Error ? error : new Error(String(error)));
+      notify(ctx, `VCC-Auto: compaction failed: ${error instanceof Error ? error.message : String(error)}`, "error");
     }
   });
 

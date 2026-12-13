@@ -32,7 +32,7 @@ export interface PiVccSettings {
   smartKeepTail: boolean;
   /** Base kept user turns when no explicit keep:N is supplied. */
   defaultKeepTurns: number;
-  /** Opt-in compaction after a number of assistant message_end events. */
+  /** Opt-in compaction after a number of completed assistant replies. */
   replyCompactEnabled: boolean;
   /** Positive safe integer; defaults to 100 assistant replies. */
   replyCompactThreshold: number;

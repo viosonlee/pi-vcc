@@ -45,12 +45,12 @@ Or try without installing:
 pi -e https://github.com/sting8k/pi-vcc
 ```
 
-### This fork: v0.14.1
+### This fork: v0.14.2
 
-The reply-count feature is released on [viosonlee/pi-vcc](https://github.com/viosonlee/pi-vcc/tree/v0.14.1) as a Git tag, not as a new version of the upstream npm package:
+The reply-count feature is released on [viosonlee/pi-vcc](https://github.com/viosonlee/pi-vcc/tree/v0.14.2) as a Git tag, not as a new version of the upstream npm package:
 
 ```bash
-pi install git:github.com/viosonlee/pi-vcc@v0.14.1
+pi install git:github.com/viosonlee/pi-vcc@v0.14.2
 ```
 
 Before loading it, remove any other compaction extension (for example `pi remove npm:pi-smart-compact`) to avoid competing hooks. After installing in an existing Pi instance, use `/reload` or start a new session.
@@ -68,7 +68,7 @@ With the default kept tail, a small tail is grown automatically (see `smartKeepT
 
 Opt in to compacting after a number of assistant replies, using the same deterministic VCC pipeline. By default, each reply-count trigger keeps at most the last **3 user turns**, including all assistant replies and tool results in those turns; smart keep does not grow this tail.
 
-If those 3 turns contain more assistant replies than the current threshold, try 2 turns, then 1. If even 1 turn exceeds it, summarize the whole live conversation and keep no raw tail. A tail with exactly the threshold is allowed: at threshold 100, 100 replies may stay, but 101 requires reducing the turns. The decision uses the live session snapshot, including the triggering reply and excluding already-compacted or context-edited-away messages. The success notification reports the actual retained turns.
+If those 3 turns contain more assistant replies than the current threshold, try 2 turns, then 1. If even 1 turn exceeds it, summarize the whole live conversation and keep no raw tail. A tail with exactly the threshold is allowed: at threshold 100, 100 replies may stay, but 101 requires reducing the turns. The decision uses the live session snapshot, including the triggering reply and excluding already-compacted or context-edited-away messages. The notification shows how many turns VCC proposes to keep.
 
 If the chosen tail is within the reply limit but there is no older content to summarize, skip compaction instead of dropping that tail. This can happen with a single 100-reply user turn at threshold 100; a later trigger can compact all once that turn exceeds the limit.
 
@@ -76,11 +76,11 @@ If the chosen tail is within the reply limit but there is no older content to su
 - `/pi-vcc-auto 50` sets the threshold to 50 replies and enables it (positive integers only).
 - `/pi-vcc-auto reset` clears the count without changing the controls.
 
-While enabled, the status line shows `VCC-Auto: 18/100`; OFF clears it. Every finalized assistant message counts, including tool-calling replies, not just the final answer to a user. OFF pauses counting; ON resumes it. The count resets before each trigger and on session start/resume/reload/fork or `/tree` navigation. Replies during an in-flight reply compaction are ignored to prevent reentry.
+While enabled, the status line shows `VCC-Auto: 18/100`. OFF hides it and pauses counting. ON resumes it. Completed assistant replies count, including tool calls. Aborted, failed and length-truncated responses are left to Pi’s recovery logic. The count resets on each compaction attempt, session start/resume/reload/fork or `/tree` navigation.
 
 Commands save the switch and threshold in custom entries on the active session branch, overriding file config when that branch is restored. The counter is not persisted. This trigger always uses VCC, even with `overrideDefaultCompaction: false` or a skipped provider.
 
-Compaction starts immediately through Pi's manual compaction API, which **ends the active agent run** rather than resuming it like Pi's context-window auto-compaction. On a tool-calling reply this can interrupt the pending tool work. Pi may also report “Nothing to compact yet” on a short session (see below); the counter still starts a new cycle.
+When the counter reaches the threshold, VCC waits for the current tools to finish and submits a summary at Pi’s `turn_end` boundary. The next model request uses the updated context. A final answer stays final, and a user cancellation never triggers a restart. Pending context edits or injected messages from other extensions defer compaction to a later completed turn.
 
 When you switch branches in `/tree` and select **Summarize**, pi-vcc writes the branch summary without a model call. Pi still requires a selected model to start summarization, and **Summarize with custom prompt** uses that model. Set `summarizeBranches: false` to leave branch summaries to Pi.
 
