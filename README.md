@@ -45,12 +45,12 @@ Or try without installing:
 pi -e https://github.com/sting8k/pi-vcc
 ```
 
-### This fork: v0.14.2
+### This fork: v0.14.3
 
-The reply-count feature is released on [viosonlee/pi-vcc](https://github.com/viosonlee/pi-vcc/tree/v0.14.2) as a Git tag, not as a new version of the upstream npm package:
+The reply-count feature is released on [viosonlee/pi-vcc](https://github.com/viosonlee/pi-vcc/tree/v0.14.3) as a Git tag, not as a new version of the upstream npm package:
 
 ```bash
-pi install git:github.com/viosonlee/pi-vcc@v0.14.2
+pi install git:github.com/viosonlee/pi-vcc@v0.14.3
 ```
 
 Before loading it, remove any other compaction extension (for example `pi remove npm:pi-smart-compact`) to avoid competing hooks. After installing in an existing Pi instance, use `/reload` or start a new session.
