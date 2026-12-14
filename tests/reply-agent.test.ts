@@ -118,7 +118,7 @@ test("the threshold tool batch completes before compact-all and the next request
   expect(next).toMatchObject([{ role: "user", content: [{ type: "text", text: expect.stringContaining(compact.summary) }] }]);
 });
 
-test("the default tail shrinks while the next request keeps the completed tool result", async () => {
+test("the live-context reply count includes replies carried across prompts", async () => {
   const { faux, compactions, errors } = await setup(2, undefined, 3);
   let next: Message[] = [];
   faux.setResponses([
@@ -130,13 +130,13 @@ test("the default tail shrinks while the next request keeps the completed tool r
   ]);
   await session.prompt("Earlier request");
   await session.prompt("Use the probe");
-  // Exactly two replies fit. With no older prefix there is no cut, so the
-  // next trigger includes replies carried forward from the previous cycle.
-  expect(compactions()).toHaveLength(0);
+  // The second assistant generation reaches the limit. Compaction records a
+  // live-context baseline; the next prompt continues from that retained tail.
+  expect(compactions()).toHaveLength(1);
   faux.setResponses([probe("latest"), context => { next = context.messages; return fauxAssistantMessage("Done"); }]);
   await session.prompt("Another request");
   expect(errors).toEqual([]);
-  expect(compactions()).toHaveLength(1);
+  expect(compactions()).toHaveLength(2);
   expect(compactions()[0].details).toMatchObject({ replyRetention: { requestedKeepTurns: 3, keptUserTurns: 1 } });
   expect(next.some(m => m.role === "toolResult" && m.toolCallId === "latest")).toBe(true);
   expect(next.some(m => m.role === "toolResult" && m.toolCallId === "kept")).toBe(false);

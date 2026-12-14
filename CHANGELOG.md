@@ -4,6 +4,12 @@ All notable changes to `@sting8k/pi-vcc` are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.3]
+
+### Fixes
+
+- Reply-count auto-compaction now recounts assistant replies retained in the live context after compaction, session restoration, branch navigation and reset. This prevents gateways that count model generations from reaching their session limit while VCC still shows a low counter.
+
 ## [0.14.2]
 
 ### Fixes
@@ -22,7 +28,7 @@ All notable changes to `@sting8k/pi-vcc` are documented in this file.
 
 ### Features
 
-- **Opt-in reply-count auto-compaction** — `/pi-vcc-auto [on|off|<positive integer>|reset]` controls deterministic VCC compaction after assistant replies (100 by default). The status line shows the live count. Controls persist on the active session branch; the count resets on session/branch restoration and before triggering. Immediate triggers use Pi's manual compaction API, which ends an active agent run; in-flight reply compactions are guarded against reentry.
+- **Opt-in reply-count auto-compaction** — `/pi-vcc-auto [on|off|<positive integer>|reset]` controls deterministic VCC compaction after assistant replies (100 by default). The status line shows the live count. Controls persist on the active session branch; the counter follows assistant replies in the live context. Immediate triggers use Pi's manual compaction API, which ends an active agent run; in-flight reply compactions are guarded against reentry.
 - **Layered settings and configurable default tail** — options can also live under `pi-vcc` in agent or trusted project `settings.json`. `replyCompactEnabled`, `replyCompactThreshold`, and optional `replyCompactKeepTurns` configure the new policy; `defaultKeepTurns` (1 by default) is shared with normal VCC compactions. Reply-count triggers default to keeping exactly the last 3 user turns without smart-tail growth; an explicit `replyCompactKeepTurns` (including 0 or 20) is respected. Normal VCC compactions keep their existing default/smart-tail behavior.
 
 ## [0.13.1]

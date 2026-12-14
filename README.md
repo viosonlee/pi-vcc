@@ -74,9 +74,9 @@ If the chosen tail is within the reply limit but there is no older content to su
 
 - `/pi-vcc-auto` toggles ON/OFF; `/pi-vcc-auto on` and `off` set it explicitly.
 - `/pi-vcc-auto 50` sets the threshold to 50 replies and enables it (positive integers only).
-- `/pi-vcc-auto reset` clears the count without changing the controls.
+- `/pi-vcc-auto reset` recounts live assistant replies without changing the controls.
 
-While enabled, the status line shows `VCC-Auto: 18/100`. OFF hides it and pauses counting. ON resumes it. Completed assistant replies count, including tool calls. Aborted, failed and length-truncated responses are left to Pi’s recovery logic. The count resets on each compaction attempt, session start/resume/reload/fork or `/tree` navigation.
+While enabled, the status line shows `VCC-Auto: 18/100`. OFF hides it and pauses counting. ON resumes it. Completed assistant replies count, including tool calls. Aborted, failed and length-truncated responses are left to Pi’s recovery logic. The count follows the live context sent to the model: replies retained by compaction remain counted, and session start/resume/reload/fork, `/tree` navigation and `/pi-vcc-auto reset` recount the active branch.
 
 Commands save the switch and threshold in custom entries on the active session branch, overriding file config when that branch is restored. The counter is not persisted. This trigger always uses VCC, even with `overrideDefaultCompaction: false` or a skipped provider.
 

@@ -1,6 +1,6 @@
 import { getLatestCompactionEntry, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_SETTINGS, loadSettingsForContext, type PiVccSettings } from "../core/settings";
-import { buildVccCompaction } from "./before-compact";
+import { buildVccCompaction, collectLiveMessages } from "./before-compact";
 import {
   buildReplyCompactInstructions,
   parseReplyCompactCommand,
@@ -24,7 +24,21 @@ const createState = (settings: PiVccSettings): ReplyCompactState => ({
   keepTurns: settings.replyCompactKeepTurns ?? 3,
 });
 
-/** Only propose compaction at a completed turn boundary, after tools have finished. */
+const isCountedReply = (message: { role?: string; stopReason?: string }): boolean =>
+  message.role === "assistant" && !["aborted", "error", "length"].includes(message.stopReason ?? "");
+
+const countReplies = (messages: readonly { role?: string; stopReason?: string }[]): number =>
+  messages.reduce((count, message) => count + Number(isCountedReply(message)), 0);
+
+const countLiveReplies = (branchEntries: any[]): number =>
+  countReplies(collectLiveMessages(branchEntries).map(({ message }) => message));
+
+/**
+ * Only propose compaction at a completed turn boundary, after tools have finished.
+ * The counter mirrors the live assistant messages Pi will send, including the
+ * retained tail after a prior compaction. This keeps it aligned with gateways
+ * that count assistant generations across the current request context.
+ */
 export const registerReplyCompact = (pi: ExtensionAPI) => {
   let state = createState(DEFAULT_SETTINGS);
 
@@ -47,6 +61,7 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
       const controls = readReplyCompactControls(entry.data);
       if (controls) Object.assign(state, controls);
     }
+    state.replyCount = countLiveReplies(ctx.sessionManager.getBranch());
     updateStatus(ctx);
   };
 
@@ -54,6 +69,11 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
   // extension runtime and emit session_start. /tree stays in the same runtime.
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
+  pi.on("session_compact", (_event, ctx) => {
+    if (!state.replyCompactEnabled) return;
+    state.replyCount = countLiveReplies(ctx.sessionManager.getBranch());
+    updateStatus(ctx);
+  });
   pi.on("session_shutdown", (_event, ctx) => {
     state = createState(DEFAULT_SETTINGS);
     updateStatus(ctx);
@@ -76,14 +96,12 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
     // aren't in getBranch() yet and could be lost by a compact-all. A compaction
     // already proposed by another handler satisfies this cycle.
     if (event.entries.some(entry => entry.type === "compaction")) {
-      state.replyCount = 0;
+      state.replyCount = countReplies(event.context?.contextMessages ?? collectLiveMessages(ctx.sessionManager.getBranch()).map(({ message }) => message));
       updateStatus(ctx);
       return;
     }
     if (event.entries.some(entry => entry.type !== "custom")) return;
 
-    state.replyCount = 0;
-    updateStatus(ctx);
     try {
       const branchEntries = ctx.sessionManager.getBranch();
       const result = buildVccCompaction({
@@ -97,6 +115,8 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
       if (!result?.compaction) return;
       const { summary, firstKeptEntryId, details } = result.compaction;
       const retention = details.replyRetention;
+      state.replyCount = retention?.keptAssistantReplies ?? state.replyCount;
+      updateStatus(ctx);
       if (retention) notify(ctx, `VCC-Auto: keeping ${retention.keptUserTurns}/${retention.requestedKeepTurns} user turns`);
       // Never call ctx.compact() here: it aborts the run. Omit 'continue' so
       // natural tool follow-ups proceed and final answers stay final.
@@ -109,7 +129,7 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
   });
 
   pi.registerCommand("pi-vcc-auto", {
-    description: "Toggle reply-count compaction, set on/off or a positive threshold, or reset the count",
+    description: "Toggle reply-count compaction, set on/off or a positive threshold, or recount live replies",
     handler: async (args, ctx) => {
       const command = parseReplyCompactCommand(args);
       if (!command) {
@@ -117,13 +137,20 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
         return;
       }
       switch (command.action) {
-        case "toggle": state.replyCompactEnabled = !state.replyCompactEnabled; break;
-        case "enable": state.replyCompactEnabled = command.enabled; break;
+        case "toggle":
+          state.replyCompactEnabled = !state.replyCompactEnabled;
+          if (state.replyCompactEnabled) state.replyCount = countLiveReplies(ctx.sessionManager.getBranch());
+          break;
+        case "enable":
+          state.replyCompactEnabled = command.enabled;
+          if (command.enabled) state.replyCount = countLiveReplies(ctx.sessionManager.getBranch());
+          break;
         case "threshold":
           state.replyCompactThreshold = command.threshold;
           state.replyCompactEnabled = true;
+          state.replyCount = countLiveReplies(ctx.sessionManager.getBranch());
           break;
-        case "reset": state.replyCount = 0; break;
+        case "reset": state.replyCount = countLiveReplies(ctx.sessionManager.getBranch()); break;
       }
       pi.appendEntry(REPLY_COMPACT_STATE_TYPE, {
         replyCompactEnabled: state.replyCompactEnabled,

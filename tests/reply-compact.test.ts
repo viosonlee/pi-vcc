@@ -65,7 +65,11 @@ function harness(settings: Record<string, unknown> = {}, initialBranch: any[] = 
     finish: (overrides = {}) => handlers.get("turn_end")![0]({
       outcome: "completed", message: { role: "assistant", stopReason: "stop" }, entries: [], ...overrides,
     }, ctx),
-    reply: (role: string | undefined = "assistant") => emit("message_end", { message: role ? { role } : undefined }),
+    reply: (role: string | undefined = "assistant") => {
+      const message = role ? { role, content: `reply-${appended.length}-${branch.length}` } : undefined;
+      if (message?.role === "assistant") branch.push({ id: `reply-${branch.length}`, type: "message", message });
+      emit("message_end", { message });
+    },
     command: (args = "") => command(args, ctx),
     switchTo: (next: any[] = [], reason = "resume") => {
       branch = next;
@@ -125,7 +129,7 @@ describe("reply compaction lifecycle and status", () => {
     expect(h.compactCalls).toHaveLength(0);
     expect(h.status()).toBeUndefined();
     await h.command("on");
-    expect(h.status()).toBe("VCC-Auto: 0/100");
+    expect(h.status()).toBe("VCC-Auto: 1/100");
   });
 
   test("counts assistant messages only (including tool-calling assistant messages)", () => {
@@ -140,41 +144,43 @@ describe("reply compaction lifecycle and status", () => {
   });
 
   test("waits for turn_end and preserves other proposals without forcing continuation", () => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 2 }, turns(5));
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 7 }, turns(5));
     h.reply();
     expect(h.finish()).toBeUndefined();
     h.reply();
-    expect(h.status()).toBe("VCC-Auto: 2/2");
+    expect(h.status()).toBe("VCC-Auto: 7/7");
     expect(h.compactCalls).toHaveLength(0);
     const custom = { type: "custom", customType: "other", data: {} };
     const result = h.finish({ entries: [custom], continue: true });
     expect(result.continue).toBeUndefined();
     expect(result.entries[0]).toEqual(custom);
-    expect(result.entries[1]).toMatchObject({ type: "compaction", firstKeptEntryId: "u4" });
-    expect(h.status()).toBe("VCC-Auto: 0/2");
+    expect(result.entries[1]).toMatchObject({ type: "compaction", firstKeptEntryId: "u3" });
+    expect(h.status()).toBe("VCC-Auto: 5/7");
     expect(h.finish()).toBeUndefined();
     h.reply();
-    expect(h.status()).toBe("VCC-Auto: 1/2");
+    expect(h.status()).toBe("VCC-Auto: 6/7");
     expect(h.compactCalls).toHaveLength(0);
   });
 
   test("OFF stops counting and clears status, ON resumes the current counter", async () => {
     const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 3 });
     h.reply();
+    h.persist({ id: "persisted", type: "message", message: { role: "assistant", content: "answer" } });
     await h.command("off");
     h.reply();
     expect(h.status()).toBeUndefined();
     await h.command("on");
-    expect(h.status()).toBe("VCC-Auto: 1/3");
+    expect(h.status()).toBe("VCC-Auto: 3/3");
   });
 
-  test.each(["new", "resume", "fork", "reload"])("session_start (%s) resets count and restores branch controls", (reason) => {
+  test.each(["new", "resume", "fork", "reload"])("session_start (%s) recounts the live branch and restores controls", (reason) => {
     const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 10 });
     h.reply();
-    h.switchTo([controls(true, 50)], reason);
-    expect(h.status()).toBe("VCC-Auto: 0/50");
-    h.reply();
+    h.switchTo([controls(true, 50), { id: "u", type: "message", message: { role: "user", content: "request" } },
+      { id: "a", type: "message", message: { role: "assistant", content: "answer" } }], reason);
     expect(h.status()).toBe("VCC-Auto: 1/50");
+    h.reply();
+    expect(h.status()).toBe("VCC-Auto: 2/50");
     h.switchTo();
     expect(h.status()).toBe("VCC-Auto: 0/10");
   });
@@ -189,29 +195,29 @@ describe("reply compaction lifecycle and status", () => {
     h.switchTo(branch);
     h.reply();
     h.emit("session_tree");
-    expect(h.status()).toBe("VCC-Auto: 0/7");
+    expect(h.status()).toBe("VCC-Auto: 2/7");
   });
 
-  test.each(["session_shutdown", "session_tree", "session_start"])("%s clears a pending threshold", (name) => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 1 }, turns(5));
+  test.each(["session_shutdown", "session_tree", "session_start"])("%s restores the current branch reply count", (name) => {
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 10 }, turns(5));
     h.reply();
     h.emit(name);
     expect(h.finish()).toBeUndefined();
-    expect(h.status()).toBe(name === "session_shutdown" ? undefined : "VCC-Auto: 0/1");
+    expect(h.status()).toBe(name === "session_shutdown" ? undefined : "VCC-Auto: 6/10");
   });
 
   test.each(["aborted", "error", "length"])("leaves %s to host recovery", (stopReason) => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 1 }, turns(5));
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 10 }, turns(5));
     const message = { role: "assistant", stopReason };
     h.emit("message_end", { message });
-    expect(h.status()).toBe("VCC-Auto: 0/1");
+    expect(h.status()).toBe("VCC-Auto: 5/10");
     h.reply();
     expect(h.finish({ message, outcome: stopReason === "length" ? "completed" : stopReason })).toBeUndefined();
     expect(h.compactCalls).toHaveLength(0);
   });
 
   test("does not restart after the user cancels during tool execution", () => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 1 }, turns(5));
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 10 }, turns(5));
     h.reply();
     Object.assign(h.ctx, { signal: AbortSignal.abort() });
     expect(h.finish()).toBeUndefined();
@@ -219,10 +225,11 @@ describe("reply compaction lifecycle and status", () => {
   });
 
   test.each(["off", "reset", "5"])("honors %s while waiting for tools", async (args) => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 1 }, turns(5));
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 10 }, turns(5));
     h.reply();
     await h.command(args);
-    expect(h.finish()).toBeUndefined();
+    const result = h.finish();
+    expect(args === "5" ? result?.entries[0]?.type : result).toBe(args === "5" ? "compaction" : undefined);
   });
 
   test.each(["custom_message", "context_edit"])("defers while another extension proposes %s", (type) => {
@@ -233,19 +240,22 @@ describe("reply compaction lifecycle and status", () => {
     expect(h.finish().entries[0].type).toBe("compaction");
   });
 
-  test("respects another extension's compaction", () => {
+  test("respects another extension's compaction and recounts its projected context", () => {
     const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 1 }, turns(5));
     h.reply();
-    expect(h.finish({ entries: [{ type: "compaction" }] })).toBeUndefined();
+    expect(h.finish({ entries: [{ type: "compaction" }], context: { contextMessages: [] } })).toBeUndefined();
     expect(h.status()).toBe("VCC-Auto: 0/1");
   });
 
   test("skips a protected tail without interrupting the run", () => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 2 }, turns(2));
-    h.reply(); h.reply();
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 3 }, [
+      { id: "u", type: "message", message: { role: "user", content: "request" } },
+      { id: "a", type: "message", message: { role: "assistant", content: "prior reply" } },
+    ]);
+    h.reply();
     expect(h.finish()).toBeUndefined();
     expect(h.compactCalls).toHaveLength(0);
-    expect(h.status()).toBe("VCC-Auto: 0/2");
+    expect(h.status()).toBe("VCC-Auto: 2/3");
   });
 
   test("summary failure leaves the turn alone and counting recovers", () => {
@@ -270,7 +280,7 @@ describe("reply compaction lifecycle and status", () => {
     const draft = h.finish().entries[0];
     expect(draft.details.previousSummaryUsed).toBe(true);
     expect(draft.details.replyRetention.threshold).toBe(1);
-    expect(draft.firstKeptEntryId).toBe("u5");
+    expect(draft.firstKeptEntryId).toBeNull();
   });
 });
 
@@ -293,11 +303,24 @@ describe("reply compaction runtime controls", () => {
     expect(restored.status()).toBe("VCC-Auto: 0/50");
   });
 
-  test("reset clears count without changing enabled/threshold", async () => {
+  test("restore counts replies that survived an earlier compaction", () => {
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 70 }, [
+      { id: "comp", type: "compaction", firstKeptEntryId: "u", summary: "earlier" },
+      { id: "u", type: "message", message: { role: "user", content: "request" } },
+      ...Array.from({ length: 41 }, (_, i) => ({ id: `a${i}`, type: "message",
+        message: { role: "assistant", content: `answer ${i}` } })),
+    ]);
+    expect(h.status()).toBe("VCC-Auto: 41/70");
+    for (let i = 0; i < 29; i++) h.reply();
+    expect(h.status()).toBe("VCC-Auto: 70/70");
+  });
+
+  test("reset recounts live replies without changing enabled/threshold", async () => {
     const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 5 });
     h.reply(); h.reply();
+    h.persist({ id: "persisted", type: "message", message: { role: "assistant", content: "answer" } });
     await h.command("reset");
-    expect(h.status()).toBe("VCC-Auto: 0/5");
+    expect(h.status()).toBe("VCC-Auto: 3/5");
     expect(h.appended.at(-1)).toEqual(controls(true, 5));
   });
 
