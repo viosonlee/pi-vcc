@@ -6,7 +6,7 @@ import { normalize } from "../core/normalize";
 import { getSessionGlobalIndexById } from "../core/global-indices";
 import { isSkippedCustom, toLiveMessage, toLlmSafe, toSummaryMessage } from "../core/summary-messages";
 import { parseKeepAndPrompt, PI_VCC_COMPACT_INSTRUCTION } from "../core/compact-args";
-import { parseReplyCompactInstructions, resolveReplyCompactRetention } from "../core/reply-compact";
+import { parseReplyCompactInstructions, resolveReplyCompactRetention, type ReplyCompactRetention } from "../core/reply-compact";
 import { loadSettingsForContext, type PiVccSettings } from "../core/settings";
 import { calibrateCharsPerToken, estimateMessageContentChars, estimateMessageContentTokens, estimateTokensFromChars } from "../core/token-estimate";
 import type { PiVccCompactionDetails } from "../details";
@@ -370,6 +370,35 @@ export const applyTailBudget = (
   return budgetResult(idx, "oversized_tail");
 };
 
+/** Build a reply-count cut at the oldest retained assistant-message boundary. */
+export const buildReplyCut = (
+  branchEntries: any[],
+  retention: ReplyCompactRetention,
+  skipCustomTypes: readonly string[] = [],
+): OwnCutResult => {
+  const allMessagesCut = buildOwnCut(branchEntries, 0, skipCustomTypes);
+  if (!allMessagesCut.ok || retention.requestedKeepReplies === 0) return allMessagesCut;
+
+  const live = collectLiveMessages(branchEntries);
+  const cutIndex = retention.keepFromMessageIndex;
+  if (cutIndex <= 0 || cutIndex >= live.length ||
+      !prefixHasRenderableContent(live.slice(0, cutIndex), skipCustomTypes)) {
+    // No useful prefix to summarize: preserve the requested raw reply tail.
+    return allMessagesCut;
+  }
+  return {
+    ok: true,
+    messages: live.slice(0, cutIndex).map(({ message }) => message),
+    selectedIds: live.slice(0, cutIndex).map(({ entry }) => entry.id),
+    firstKeptEntryId: live[cutIndex].entry.id,
+    compactAll: false,
+    keptUserTurns: live.slice(cutIndex).filter(({ message }) => message.role === "user").length,
+    totalUserTurns: live.filter(({ message }) => message.role === "user").length,
+    requestedKeepUserTurns: 0,
+    keepFallbackToCompactAll: false,
+  };
+};
+
 // ── smart keep-tail: boost default keep when tail is small ──
 
 export const MIN_SMART_TAIL_TOKENS = 5_000;
@@ -494,7 +523,7 @@ export function buildVccCompaction(event: CompactionInput, ctx: ExtensionContext
     // message. Raw history would incorrectly count already-compacted/edited replies.
     const replyRetention = replyRequest ? resolveReplyCompactRetention(
       collectLiveMessages(branchEntries as any[]).map(({ message }) => message),
-      replyRequest.keepUserTurns,
+      replyRequest.keepReplies,
       replyRequest.threshold,
     ) : null;
 
@@ -515,24 +544,25 @@ export function buildVccCompaction(event: CompactionInput, ctx: ExtensionContext
 
     // Smart keep-tail: boost default keep when the tail is small.
     // Explicit keep:N from the user is always respected (resolver no-ops).
-    const smartKeep = resolveSmartKeepUserTurns({
+    const smartKeep = replyRetention ? { keepUserTurns: 0, smartAdjusted: false, fromKeep: 0 } : resolveSmartKeepUserTurns({
       branchEntries: branchEntries as any[],
-      requestedKeepUserTurns: replyRetention?.keepUserTurns ?? (keepUserTurnsExplicit ? keepUserTurns : null),
+      requestedKeepUserTurns: keepUserTurnsExplicit ? keepUserTurns : null,
       defaultKeepUserTurns: settings.defaultKeepTurns,
       explicit: keepUserTurnsExplicit,
       smartKeepTail: settings.smartKeepTail,
       charsPerToken: tokenEstimate.charsPerToken,
     });
-    let ownCut = buildOwnCut(branchEntries as any[], smartKeep.keepUserTurns, settings.skipCustomTypes);
-    // A within-budget tail must not be dropped merely because no older renderable
-    // prefix exists. Only a zero-turn reply decision may compact the whole window.
-    if (replyRetention && replyRetention.keepUserTurns > 0 && ownCut.ok && ownCut.compactAll) {
-      if (ctx.hasUI) ctx.ui.notify("VCC-Auto: nothing to compact outside the kept user turns", "warning");
+    let ownCut = replyRetention
+      ? buildReplyCut(branchEntries as any[], replyRetention, settings.skipCustomTypes)
+      : buildOwnCut(branchEntries as any[], smartKeep.keepUserTurns, settings.skipCustomTypes);
+    // Do not drop a requested reply tail when there is no older renderable prefix.
+    if (replyRetention && replyRetention.requestedKeepReplies > 0 && ownCut.ok && ownCut.compactAll) {
+      if (ctx.hasUI) ctx.ui.notify("VCC-Auto: nothing to compact before the retained model replies", "warning");
       return { cancel: true };
     }
     // Default path only: rescue autonomous / oversized-tail sessions with a
     // token-budget cut. Explicit keep:N is respected absolutely (no-op here).
-    if (ownCut.ok && !keepUserTurnsExplicit) {
+    if (!replyRetention && ownCut.ok && !keepUserTurnsExplicit) {
       ownCut = applyTailBudget(branchEntries as any[], ownCut, {
         charsPerToken: tokenEstimate.charsPerToken,
         skipCustomTypes: settings.skipCustomTypes,
@@ -736,9 +766,8 @@ export function buildVccCompaction(event: CompactionInput, ctx: ExtensionContext
       reason,
       willRetry,
       ...(replyRetention ? { replyRetention: {
-        requestedKeepTurns: replyRetention.requestedKeepTurns,
-        keptUserTurns: ownCut.keptUserTurns,
-        keptAssistantReplies: ownCut.keptUserTurns > 0 ? replyRetention.keptAssistantReplies : 0,
+        requestedKeepReplies: replyRetention.requestedKeepReplies,
+        keptAssistantReplies: replyRetention.keptAssistantReplies,
         threshold: replyRetention.threshold,
       } } : {}),
     };

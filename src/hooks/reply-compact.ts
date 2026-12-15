@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, loadSettingsForContext, type PiVccSettings } from "..
 import { buildVccCompaction, collectLiveMessages } from "./before-compact";
 import {
   buildReplyCompactInstructions,
+  isCountedAssistantReply,
   parseReplyCompactCommand,
   readReplyCompactControls,
   REPLY_COMPACT_STATE_TYPE,
@@ -13,7 +14,7 @@ export const REPLY_COMPACT_STATUS_KEY = "pi-vcc-auto";
 
 interface ReplyCompactState extends ReplyCompactControls {
   replyCount: number;
-  keepTurns: number;
+  keepReplies: number;
 }
 
 const createState = (settings: PiVccSettings): ReplyCompactState => ({
@@ -21,14 +22,11 @@ const createState = (settings: PiVccSettings): ReplyCompactState => ({
   replyCompactThreshold: settings.replyCompactThreshold,
   replyCount: 0,
   // This is a maximum; the compaction hook can reduce it for a reply-heavy tail.
-  keepTurns: settings.replyCompactKeepTurns ?? 0,
+  keepReplies: settings.replyCompactKeepReplies ?? 1,
 });
 
-const isCountedReply = (message: { role?: string; stopReason?: string }): boolean =>
-  message.role === "assistant" && !["aborted", "error", "length"].includes(message.stopReason ?? "");
-
 const countReplies = (messages: readonly { role?: string; stopReason?: string }[]): number =>
-  messages.reduce((count, message) => count + Number(isCountedReply(message)), 0);
+  messages.reduce((count, message) => count + Number(isCountedAssistantReply(message)), 0);
 
 const countLiveReplies = (branchEntries: any[]): number =>
   countReplies(collectLiveMessages(branchEntries).map(({ message }) => message));
@@ -106,7 +104,7 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
       const branchEntries = ctx.sessionManager.getBranch();
       const result = buildVccCompaction({
         branchEntries,
-        customInstructions: buildReplyCompactInstructions(state.keepTurns, state.replyCompactThreshold),
+        customInstructions: buildReplyCompactInstructions(state.keepReplies, state.replyCompactThreshold),
         preparation: {
           previousSummary: getLatestCompactionEntry(branchEntries)?.summary,
           tokensBefore: ctx.getContextUsage()?.tokens ?? 0,
@@ -117,7 +115,7 @@ export const registerReplyCompact = (pi: ExtensionAPI) => {
       const retention = details.replyRetention;
       state.replyCount = retention?.keptAssistantReplies ?? state.replyCount;
       updateStatus(ctx);
-      if (retention) notify(ctx, `VCC-Auto: keeping ${retention.keptUserTurns}/${retention.requestedKeepTurns} user turns`);
+      if (retention) notify(ctx, `VCC-Auto: keeping ${retention.keptAssistantReplies}/${retention.requestedKeepReplies} model replies`);
       // Never call ctx.compact() here: it aborts the run. Omit 'continue' so
       // natural tool follow-ups proceed and final answers stay final.
       return { entries: [...event.entries, {

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -154,11 +153,13 @@ describe("reply compaction lifecycle and status", () => {
     const result = h.finish({ entries: [custom], continue: true });
     expect(result.continue).toBeUndefined();
     expect(result.entries[0]).toEqual(custom);
-    expect(result.entries[1]).toMatchObject({ type: "compaction", firstKeptEntryId: null });
-    expect(h.status()).toBe("VCC-Auto: 0/7");
+    const keptReplyId = h.ctx.sessionManager.getBranch().filter((entry: any) =>
+      entry.type === "message" && entry.message.role === "assistant").at(-1).id;
+    expect(result.entries[1]).toMatchObject({ type: "compaction", firstKeptEntryId: keptReplyId });
+    expect(h.status()).toBe("VCC-Auto: 1/7");
     expect(h.finish()).toBeUndefined();
     h.reply();
-    expect(h.status()).toBe("VCC-Auto: 1/7");
+    expect(h.status()).toBe("VCC-Auto: 2/7");
     expect(h.compactCalls).toHaveLength(0);
   });
 
@@ -280,7 +281,9 @@ describe("reply compaction lifecycle and status", () => {
     const draft = h.finish().entries[0];
     expect(draft.details.previousSummaryUsed).toBe(true);
     expect(draft.details.replyRetention.threshold).toBe(1);
-    expect(draft.firstKeptEntryId).toBeNull();
+    expect(draft.details.replyRetention.keptAssistantReplies).toBe(1);
+    expect(draft.firstKeptEntryId).toBe(h.ctx.sessionManager.getBranch().filter((entry: any) =>
+      entry.type === "message" && entry.message.role === "assistant").at(-1).id);
   });
 });
 
@@ -334,170 +337,80 @@ describe("reply compaction runtime controls", () => {
   });
 });
 
-describe("reuse of deterministic VCC summary and keep-tail", () => {
-  test("marker uses VCC even with override disabled and provider skipped", () => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 100, overrideDefaultCompaction: false,
+describe("assistant-reply retention in the compaction hook", () => {
+  test("reply compaction uses VCC even with override disabled and provider skipped", () => {
+    const h = harness({ replyCompactThreshold: 100, overrideDefaultCompaction: false,
       skipForProviders: ["xai"], defaultKeepTurns: 3, smartKeepTail: false }, turns(5));
     Object.assign(h.ctx, { model: { provider: "xai" } });
     const result = runSummary(h, buildReplyCompactInstructions(3, 100));
     expect(result.compaction.details.compactor).toBe("pi-vcc");
     expect(result.compaction.summary).toContain("[User Messages]");
-    expect(result.compaction.firstKeptEntryId).toBe("u3");
-  });
-
-  test.each([false, true])("within-budget reply tail stays at three turns with smartKeepTail=%s", (smartKeepTail) => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 100,
-      defaultKeepTurns: 4, smartKeepTail }, turns(5));
-    expect(runSummary(h, buildReplyCompactInstructions(3, 100)).compaction.firstKeptEntryId).toBe("u3");
-  });
-
-  test("a within-budget twenty-turn reply maximum overrides the default", () => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 100,
-      replyCompactKeepTurns: 20, smartKeepTail: true }, turns(25));
-    expect(runSummary(h, buildReplyCompactInstructions(20, 100)).compaction.firstKeptEntryId).toBe("u6");
-  });
-
-  test.each([[0, ""], [2, "u4"]])("within-budget replyCompactKeepTurns=%s overrides default and smart keep", (keep, keptId) => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 100,
-      replyCompactKeepTurns: keep, defaultKeepTurns: 3, smartKeepTail: true }, turns(5));
-    expect(runSummary(h, buildReplyCompactInstructions(keep as number, 100)).compaction.firstKeptEntryId).toBe(keptId);
-  });
-});
-
-describe("progressive reply-tail reduction in the compaction hook", () => {
-  test.each([
-    [[10, 20, 20, 30], 3, "u2"],
-    [[10, 70, 50, 30], 2, "u3"],
-    [[10, 20, 90, 30], 1, "u4"],
-    [[10, 1, 1, 101], 0, ""],
-    [[101], 0, ""],
-    [[10, 40, 30, 30], 3, "u2"],
-    [[80, 30], 1, "u2"],
-  ])("keeps the bounded tail for per-turn replies %p", (counts, keep, keptId) => {
-    const h = harness({ smartKeepTail: true }, turnsWithReplies(counts as number[]));
-    const result = runSummary(h, buildReplyCompactInstructions(3, 100));
-    expect(result.compaction.firstKeptEntryId).toBe(keptId);
-    const keptReplies = keep === 0 ? 0 : (counts as number[]).slice(-(keep as number)).reduce((a, b) => a + b, 0);
+    expect(result.compaction.firstKeptEntryId).toBe("a3");
     expect(result.compaction.details.replyRetention).toEqual({
-      requestedKeepTurns: 3, keptUserTurns: keep, keptAssistantReplies: keptReplies, threshold: 100,
+      requestedKeepReplies: 3, keptAssistantReplies: 3, threshold: 100,
     });
-    expect(result.compaction.details.replyRetention.keptAssistantReplies).toBeLessThanOrEqual(100);
   });
 
-  test("uses runtime threshold 99 even though file config is 100", () => {
-    const h = harness({ replyCompactThreshold: 100 }, turnsWithReplies([10, 40, 30, 30]));
-    const result = runSummary(h, buildReplyCompactInstructions(3, 99));
-    expect(result.compaction.firstKeptEntryId).toBe("u3");
-    expect(result.compaction.details.replyRetention.threshold).toBe(99);
-  });
-
-  test("a persisted triggering reply changes the latest turn from exactly 100 to 101", () => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 100 }, turnsWithReplies([10, 1, 1, 1]));
-    for (let i = 0; i < 99; i++) {
-      h.reply();
-      h.persist({ id: `new${i}`, type: "message", message: { role: "assistant", content: "new reply" } });
-    }
-    h.reply(); // The latest turn still has exactly 100 persisted replies in message_end.
-    expect(h.compactCalls).toHaveLength(0);
-    h.persist({ id: "trigger", type: "message", message: { role: "assistant", content: "triggering reply" } });
-    const draft = h.finish().entries[0];
-    expect(draft.firstKeptEntryId).toBeNull();
-    expect(draft.summary).toContain("triggering reply");
-    expect(draft.details.replyRetention.keptUserTurns).toBe(0);
-  });
-
-  test.each([[[100]], [[1, 1, 1]]])("does not drop an under-budget tail with no older prefix: %p", (counts) => {
-    const h = harness({}, turnsWithReplies(counts));
-    expect(runSummary(h, buildReplyCompactInstructions(3, 100))).toEqual({ cancel: true });
-    expect(h.notices.at(-1)?.message).toContain("nothing to compact outside");
-  });
-
-  test("old compacted history does not create a prefix or inflate the retained reply count", () => {
-    const h = harness({}, [
-      ...turnsWithReplies([200], "old"),
-      { id: "comp", type: "compaction", firstKeptEntryId: "", summary: "previous summary" },
-      ...turnsWithReplies([20, 30], "new"),
-    ]);
-    expect(runSummary(h, buildReplyCompactInstructions(3, 100))).toEqual({ cancel: true });
-  });
-
-  test("context-edited replies and user anchors are counted from the live projection", () => {
-    const session = SessionManager.inMemory(dir);
-    const userIds: string[] = [];
-    for (const count of [10, 40, 30, 31]) {
-      userIds.push(session.appendMessage({ role: "user", content: [{ type: "text", text: "request" }], timestamp: 0 }));
-      for (let i = 0; i < count; i++) {
-        session.appendMessage({ role: "assistant", content: [{ type: "text", text: "reply" }], timestamp: 0,
-          api: "openai-completions", provider: "test", model: "test", stopReason: "stop",
-          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        } as any);
-      }
-    }
-    session.appendContextEdit(session.getLeafId()!, null);
-    const h = harness({}, session.getBranch());
+  test("retains an exact assistant-reply count, independent of user turns and smart keep", () => {
+    const h = harness({ defaultKeepTurns: 4, smartKeepTail: true }, turnsWithReplies([10]));
     const result = runSummary(h, buildReplyCompactInstructions(3, 100));
-    expect(result.compaction.firstKeptEntryId).toBe(userIds[1]);
-    expect(result.compaction.details.replyRetention.keptAssistantReplies).toBe(100);
-    session.appendContextEdit(userIds[3], null); // Surviving replies now belong to the preceding user turn.
-    h.switchTo(session.getBranch());
-    const regrouped = runSummary(h, buildReplyCompactInstructions(3, 100));
-    expect(regrouped.compaction.firstKeptEntryId).toBe(userIds[1]);
-    expect(regrouped.compaction.details.replyRetention.keptUserTurns).toBe(2);
-    expect(regrouped.compaction.details.replyRetention.keptAssistantReplies).toBe(100);
+    expect(result.compaction.firstKeptEntryId).toBe("a1-8");
+    expect(result.compaction.details.replyRetention.keptAssistantReplies).toBe(3);
   });
 
-  test("replies retained by a previous compaction still consume the tail budget", () => {
-    const h = harness({}, [
-      ...turnsWithReplies([200, 80], "old"),
-      { id: "comp", type: "compaction", firstKeptEntryId: "oldu2", summary: "previous summary" },
-      ...turnsWithReplies([20, 30], "new"),
-    ]);
-    const result = runSummary(h, buildReplyCompactInstructions(3, 100));
-    expect(result.compaction.firstKeptEntryId).toBe("newu1");
-    expect(result.compaction.details.replyRetention.keptUserTurns).toBe(2);
-    expect(result.compaction.details.replyRetention.keptAssistantReplies).toBe(50);
-    expect(result.compaction.details.sourceMessageCount).toBe(81);
+  test("caps retained replies at the runtime threshold rather than the stored default", () => {
+    const branch = turnsWithReplies([10, 40, 30, 30]);
+    const h = harness({ replyCompactThreshold: 100, replyCompactKeepReplies: 100 }, branch);
+    const assistantIds = branch.filter((entry: any) => entry.type === "message" && entry.message.role === "assistant")
+      .map((entry: any) => entry.id);
+    const result = runSummary(h, buildReplyCompactInstructions(100, 75));
+    expect(result.compaction.firstKeptEntryId).toBe(assistantIds.at(-75));
+    expect(result.compaction.details.replyRetention).toEqual({
+      requestedKeepReplies: 100, keptAssistantReplies: 75, threshold: 75,
+    });
   });
 
-  test("retention uses event.branchEntries rather than a different context snapshot", () => {
-    const h = harness({}, turnsWithReplies([10, 20, 20, 30]));
-    const result = runSummary(h, buildReplyCompactInstructions(3, 100), turnsWithReplies([10, 1, 1, 101]));
-    expect(result.compaction.firstKeptEntryId).toBe("");
-    expect(result.compaction.details.replyRetention.keptUserTurns).toBe(0);
-  });
-
-  test("system-only or skipped-custom-only prefixes cannot force compact-all", () => {
-    for (const prefix of [
-      { id: "sys", type: "message", message: { role: "system", content: "system prompt" } },
-      { id: "hint", type: "custom_message", customType: "guidance", content: "repeated hint", display: false },
-    ]) {
-      const h = harness({ skipCustomTypes: ["guidance"] }, [prefix, ...turnsWithReplies([2])]);
-      expect(runSummary(h, buildReplyCompactInstructions(1, 100))).toEqual({ cancel: true });
-    }
-  });
-
-  test("tool results do not consume the reply budget", () => {
-    const branch: any[] = turnsWithReplies([10, 30, 30, 30]);
-    branch.push(...Array.from({ length: 100 }, (_, i) => ({ id: `tool${i}`, type: "message",
-      message: { role: "toolResult", content: "tool output" } })));
-    const h = harness({}, branch);
-    const result = runSummary(h, buildReplyCompactInstructions(3, 100));
-    expect(result.compaction.firstKeptEntryId).toBe("u2");
-    expect(result.compaction.details.replyRetention.keptAssistantReplies).toBe(90);
-  });
-
-  test("manual explicit keep is not subjected to the reply threshold", () => {
+  test("zero replies compacts the live context; manual keep remains turn-based", () => {
     const h = harness({}, turnsWithReplies([10, 1, 1, 101]));
-    const result = runSummary(h, `${PI_VCC_COMPACT_INSTRUCTION} keep:3`);
-    expect(result.compaction.firstKeptEntryId).toBe("u2");
-    expect(result.compaction.details.replyRetention).toBeUndefined();
+    const auto = runSummary(h, buildReplyCompactInstructions(0, 100));
+    expect(auto.compaction.firstKeptEntryId).toBe("");
+    expect(auto.compaction.details.replyRetention.keptAssistantReplies).toBe(0);
+    const manual = runSummary(h, `${PI_VCC_COMPACT_INSTRUCTION} keep:3`);
+    expect(manual.compaction.firstKeptEntryId).toBe("u2");
+    expect(manual.compaction.details.replyRetention).toBeUndefined();
   });
 
-  test("success notification reports the actual retained turns", () => {
-    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 1 }, turnsWithReplies([3, 2]));
+  test("the persisted triggering reply is included in the retained count", () => {
+    const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 3, replyCompactKeepReplies: 1 }, turns(2));
     h.reply();
-    expect(h.finish().entries[0].firstKeptEntryId).toBeNull();
-    expect(h.notices.at(-1)?.message).toBe("VCC-Auto: keeping 0/0 user turns");
+    const triggeringReply = h.ctx.sessionManager.getBranch().at(-1).id;
+    const draft = h.finish().entries[0];
+    expect(draft.firstKeptEntryId).toBe(triggeringReply);
+    expect(draft.details.replyRetention).toEqual({
+      requestedKeepReplies: 1, keptAssistantReplies: 1, threshold: 3,
+    });
+    expect(h.status()).toBe("VCC-Auto: 1/3");
+    expect(h.notices.at(-1)?.message).toBe("VCC-Auto: keeping 1/1 model replies");
+  });
+
+  test("does not discard a requested reply tail when no useful prefix exists", () => {
+    const h = harness({}, [{ id: "only", type: "message", message: { role: "assistant", content: "answer" } }]);
+    expect(runSummary(h, buildReplyCompactInstructions(1, 100))).toEqual({ cancel: true });
+  });
+
+  test("tool results are retained after a cut at a tool-calling assistant reply", () => {
+    const branch: any[] = turnsWithReplies([1]);
+    branch.push(
+      { id: "call", type: "message", message: { role: "assistant", content: [{ type: "toolCall" }] } },
+      { id: "result", type: "message", message: { role: "toolResult", content: "tool output" } },
+      { id: "final", type: "message", message: { role: "assistant", content: "done" } },
+    );
+    const h = harness({}, branch);
+    const result = runSummary(h, buildReplyCompactInstructions(2, 100));
+    expect(result.compaction.firstKeptEntryId).toBe("call");
+    expect(result.compaction.details.replyRetention.keptAssistantReplies).toBe(2);
+    expect(branch.slice(branch.findIndex((entry) => entry.id === result.compaction.firstKeptEntryId))
+      .map((entry) => entry.type === "message" ? entry.message.role : "other"))
+      .toEqual(["assistant", "toolResult", "assistant"]);
   });
 });

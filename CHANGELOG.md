@@ -4,6 +4,12 @@ All notable changes to `@sting8k/pi-vcc` are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.5]
+
+### Features
+
+- Reply-count auto-compaction now keeps a configurable number of recent completed model replies via `replyCompactKeepReplies` (default `1`), capped by the runtime trigger threshold. Earlier context is summarized, tool results remain with retained tool-call replies, and legacy `replyCompactKeepTurns` values migrate using the same numeric value.
+
 ## [0.14.4]
 
 ### Features

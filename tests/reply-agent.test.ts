@@ -26,13 +26,13 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function setup(threshold: number, onTool?: (signal: AbortSignal) => Promise<void>, keepTurns = 0) {
+async function setup(threshold: number, onTool?: (signal: AbortSignal) => Promise<void>, keepReplies = 0) {
   const cwd = join(root, "project");
   const agentDir = join(root, "agent");
   mkdirSync(cwd);
   mkdirSync(agentDir);
   writeFileSync(process.env.PI_VCC_CONFIG_PATH!, JSON.stringify({
-    replyCompactEnabled: true, replyCompactThreshold: threshold, replyCompactKeepTurns: keepTurns,
+    replyCompactEnabled: true, replyCompactThreshold: threshold, replyCompactKeepReplies: keepReplies,
   }));
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
   const modelRuntime = await ModelRuntime.create({
@@ -119,7 +119,7 @@ test("the threshold tool batch completes before compact-all and the next request
 });
 
 test("the live-context reply count includes replies carried across prompts", async () => {
-  const { faux, compactions, errors } = await setup(2, undefined, 3);
+  const { faux, compactions, errors } = await setup(4, undefined, 2);
   let next: Message[] = [];
   faux.setResponses([
     fauxAssistantMessage("First answer"), probe("kept"),
@@ -130,14 +130,14 @@ test("the live-context reply count includes replies carried across prompts", asy
   ]);
   await session.prompt("Earlier request");
   await session.prompt("Use the probe");
-  // The second assistant generation reaches the limit. Compaction records a
-  // live-context baseline; the next prompt continues from that retained tail.
-  expect(compactions()).toHaveLength(1);
+  // The fourth assistant reply reaches the limit. Compaction records a
+  // live-context baseline; the next model request continues from that retained tail.
+  expect(compactions()).toHaveLength(0);
   faux.setResponses([probe("latest"), context => { next = context.messages; return fauxAssistantMessage("Done"); }]);
   await session.prompt("Another request");
   expect(errors).toEqual([]);
-  expect(compactions()).toHaveLength(2);
-  expect(compactions()[0].details).toMatchObject({ replyRetention: { requestedKeepTurns: 3, keptUserTurns: 1 } });
+  expect(compactions()).toHaveLength(1);
+  expect(compactions()[0].details).toMatchObject({ replyRetention: { requestedKeepReplies: 2, keptAssistantReplies: 2 } });
   expect(next.some(m => m.role === "toolResult" && m.toolCallId === "latest")).toBe(true);
   expect(next.some(m => m.role === "toolResult" && m.toolCallId === "kept")).toBe(false);
 });

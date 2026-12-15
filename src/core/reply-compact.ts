@@ -10,49 +10,59 @@ export interface ReplyCompactControls {
 }
 
 export interface ReplyCompactRequest {
-  keepUserTurns: number;
+  keepReplies: number;
   threshold: number;
 }
 
-/** Carry the runtime threshold to the hook, where the triggering message is persisted. */
-export const buildReplyCompactInstructions = (keepUserTurns: number, threshold: number): string =>
-  `${buildPiVccCustomInstructions(keepUserTurns)} reply-threshold:${threshold}`;
+/** Carry the configured reply tail and runtime threshold to the hook. */
+export const buildReplyCompactInstructions = (keepReplies: number, threshold: number): string =>
+  `${buildPiVccCustomInstructions(null)} keep-replies:${keepReplies} reply-threshold:${threshold}`;
 
 export const parseReplyCompactInstructions = (instructions?: string): ReplyCompactRequest | null => {
-  const match = instructions?.trim().match(new RegExp(`^${PI_VCC_COMPACT_INSTRUCTION} keep:(\\d+) reply-threshold:(\\d+)$`));
+  const match = instructions?.trim().match(new RegExp(`^${PI_VCC_COMPACT_INSTRUCTION} keep-replies:(\\d+) reply-threshold:(\\d+)$`));
   if (!match) return null;
-  const keepUserTurns = Number(match[1]);
+  const keepReplies = Number(match[1]);
   const threshold = Number(match[2]);
-  if (!Number.isSafeInteger(keepUserTurns) || keepUserTurns < 0 || !isPositiveInteger(threshold)) return null;
-  return { keepUserTurns, threshold };
+  if (!Number.isSafeInteger(keepReplies) || keepReplies < 0 || !isPositiveInteger(threshold)) return null;
+  return { keepReplies, threshold };
 };
 
 export interface ReplyCompactRetention {
-  requestedKeepTurns: number;
-  keepUserTurns: number;
+  requestedKeepReplies: number;
+  /** Index of the oldest retained assistant reply in the live message projection. */
+  keepFromMessageIndex: number;
   keptAssistantReplies: number;
+  totalAssistantReplies: number;
   threshold: number;
 }
 
-/** Largest whole-user-turn tail whose assistant reply count does not exceed the threshold.
- * Messages must be the current live projection, not the complete raw session history. */
+export const isCountedAssistantReply = (message: { role?: string; stopReason?: string }): boolean =>
+  message.role === "assistant" && !["aborted", "error", "length"].includes(message.stopReason ?? "");
+
+/**
+ * Pick a live-context cut retaining the configured number of completed assistant replies,
+ * capped at the trigger threshold. The selected boundary is an assistant-message boundary;
+ * the prefix (including its user prompts) is summarized before the raw reply tail is retained.
+ */
 export const resolveReplyCompactRetention = (
-  messages: readonly { role: string }[],
-  requestedKeepTurns: number,
+  messages: readonly { role?: string; stopReason?: string }[],
+  requestedKeepReplies: number,
   threshold: number,
 ): ReplyCompactRetention => {
-  const repliesByTail = [0];
-  let replies = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "assistant") replies++;
-    if (messages[i].role === "user") repliesByTail.push(replies);
-  }
-  let keepUserTurns = Math.min(requestedKeepTurns, repliesByTail.length - 1);
-  while (keepUserTurns > 0 && repliesByTail[keepUserTurns] > threshold) keepUserTurns--;
+  const replyIndexes: number[] = [];
+  messages.forEach((message, index) => {
+    if (isCountedAssistantReply(message)) replyIndexes.push(index);
+  });
+  const boundedKeepReplies = Math.min(requestedKeepReplies, threshold);
+  const keepFromMessageIndex = boundedKeepReplies === 0
+    ? messages.length
+    : replyIndexes[Math.max(0, replyIndexes.length - boundedKeepReplies)] ?? 0;
+  const keptAssistantReplies = replyIndexes.filter((index) => index >= keepFromMessageIndex).length;
   return {
-    requestedKeepTurns,
-    keepUserTurns,
-    keptAssistantReplies: repliesByTail[keepUserTurns],
+    requestedKeepReplies,
+    keepFromMessageIndex,
+    keptAssistantReplies,
+    totalAssistantReplies: replyIndexes.length,
     threshold,
   };
 };

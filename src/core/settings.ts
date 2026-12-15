@@ -36,7 +36,9 @@ export interface PiVccSettings {
   replyCompactEnabled: boolean;
   /** Positive safe integer; defaults to 100 assistant replies. */
   replyCompactThreshold: number;
-  /** Maximum kept user turns for reply compaction; defaults to 0 and shrinks for an over-limit reply tail. */
+  /** Maximum kept assistant replies for reply compaction; defaults to 1 and is capped by the trigger threshold. */
+  replyCompactKeepReplies: number;
+  /** @deprecated Use replyCompactKeepReplies. Legacy values are migrated with the same number. */
   replyCompactKeepTurns?: number;
   /** Write debug snapshot to /tmp/pi-vcc-debug.json on each compaction. */
   debug: boolean;
@@ -75,7 +77,7 @@ export const DEFAULT_SETTINGS: PiVccSettings = {
   defaultKeepTurns: 1,
   replyCompactEnabled: false,
   replyCompactThreshold: 100,
-  replyCompactKeepTurns: 0,
+  replyCompactKeepReplies: 1,
   debug: false,
   skipForProviders: [],
   skipCustomTypes: [],
@@ -103,9 +105,16 @@ export const isPositiveInteger = (value: unknown): value is number =>
 const isKeepTurns = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+const migrateReplyKeepAlias = (value: Record<string, unknown>): Record<string, unknown> => {
+  if (!("replyCompactKeepReplies" in value) && isKeepTurns(value.replyCompactKeepTurns)) {
+    return { ...value, replyCompactKeepReplies: value.replyCompactKeepTurns };
+  }
+  return value;
+};
+
 const readPiVccSettings = (path: string): Record<string, unknown> => {
   const value = readJson(path)?.["pi-vcc"];
-  return isRecord(value) ? value : {};
+  return isRecord(value) ? migrateReplyKeepAlias(value) : {};
 };
 
 /** Dedicated config < agent settings.json < project settings.json. Never writes settings.json. */
@@ -114,7 +123,7 @@ export function loadSettings(cwd?: string): PiVccSettings {
   // PI_VCC_CONFIG_PATH also isolates agent settings in tests/custom config directories.
   const dedicated = readJson(path);
   const parsed = {
-    ...(isRecord(dedicated) ? dedicated : {}),
+    ...(isRecord(dedicated) ? migrateReplyKeepAlias(dedicated) : {}),
     ...readPiVccSettings(join(dirname(path), "settings.json")),
     ...(cwd ? readPiVccSettings(join(cwd, CONFIG_DIR_NAME, "settings.json")) : {}),
   };
@@ -125,8 +134,8 @@ export function loadSettings(cwd?: string): PiVccSettings {
     ? parsed.replyCompactThreshold : DEFAULT_SETTINGS.replyCompactThreshold;
   merged.defaultKeepTurns = isKeepTurns(parsed.defaultKeepTurns)
     ? parsed.defaultKeepTurns : DEFAULT_SETTINGS.defaultKeepTurns;
-  merged.replyCompactKeepTurns = isKeepTurns(parsed.replyCompactKeepTurns)
-    ? parsed.replyCompactKeepTurns : DEFAULT_SETTINGS.replyCompactKeepTurns;
+  merged.replyCompactKeepReplies = isKeepTurns(parsed.replyCompactKeepReplies)
+    ? parsed.replyCompactKeepReplies : DEFAULT_SETTINGS.replyCompactKeepReplies;
   // A blind spread would leak a malformed array value (e.g. a bare string,
   // where .includes becomes substring matching) into the provider check.
   merged.skipForProviders = coerceStringArray(parsed.skipForProviders);
@@ -164,6 +173,11 @@ export function scaffoldSettings(): void {
 
     let changed = false;
     const next: Record<string, unknown> = { ...parsed };
+    if (!("replyCompactKeepReplies" in next) && isKeepTurns(next.replyCompactKeepTurns)) {
+      next.replyCompactKeepReplies = next.replyCompactKeepTurns;
+      delete next.replyCompactKeepTurns;
+      changed = true;
+    }
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
       if (!(key in next)) {
         next[key] = value;

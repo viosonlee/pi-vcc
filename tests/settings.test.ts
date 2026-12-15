@@ -29,11 +29,11 @@ afterEach(() => {
 const writeJson = (path: string, data: unknown) => writeFileSync(path, JSON.stringify(data));
 
 describe("reply compaction settings", () => {
-  test("defaults to disabled, threshold 100, and no kept reply turns", () => {
+  test("defaults to disabled, threshold 100, and one retained model reply", () => {
     const settings = loadSettings(project);
     expect(settings.replyCompactEnabled).toBe(false);
     expect(settings.replyCompactThreshold).toBe(100);
-    expect(settings.replyCompactKeepTurns).toBe(0);
+    expect(settings.replyCompactKeepReplies).toBe(1);
     expect(settings.defaultKeepTurns).toBe(1);
     expect(settings.smartKeepTail).toBe(true);
   });
@@ -41,11 +41,11 @@ describe("reply compaction settings", () => {
   test("layers dedicated config, agent pi-vcc settings, then project pi-vcc settings", () => {
     writeJson(config, { replyCompactEnabled: false, replyCompactThreshold: 10, defaultKeepTurns: 2 });
     writeJson(agentSettings, { "pi-vcc": { replyCompactEnabled: true, replyCompactThreshold: 20, smartKeepTail: false } });
-    writeJson(projectSettings, { "pi-vcc": { replyCompactThreshold: 50, replyCompactKeepTurns: 3 } });
+    writeJson(projectSettings, { "pi-vcc": { replyCompactThreshold: 50, replyCompactKeepReplies: 3 } });
     const settings = loadSettings(project);
     expect(settings.replyCompactEnabled).toBe(true);
     expect(settings.replyCompactThreshold).toBe(50);
-    expect(settings.replyCompactKeepTurns).toBe(3);
+    expect(settings.replyCompactKeepReplies).toBe(3);
     expect(settings.defaultKeepTurns).toBe(2);
     expect(settings.smartKeepTail).toBe(false);
     expect(loadSettings().replyCompactThreshold).toBe(20);
@@ -70,15 +70,22 @@ describe("reply compaction settings", () => {
     expect(loadSettings().replyCompactThreshold).toBe(100);
   });
 
-  test("validates nonnegative integer keep settings, preserving explicit zero", () => {
-    writeJson(projectSettings, { "pi-vcc": { replyCompactKeepTurns: 0, defaultKeepTurns: 0 } });
-    expect(loadSettings(project).replyCompactKeepTurns).toBe(0);
+  test("validates nonnegative integer reply retention, preserving explicit zero", () => {
+    writeJson(projectSettings, { "pi-vcc": { replyCompactKeepReplies: 0, defaultKeepTurns: 0 } });
+    expect(loadSettings(project).replyCompactKeepReplies).toBe(0);
     expect(loadSettings(project).defaultKeepTurns).toBe(0);
     for (const value of [-1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1]) {
-      writeJson(config, { replyCompactKeepTurns: value, defaultKeepTurns: value });
-      expect(loadSettings().replyCompactKeepTurns).toBe(0);
+      writeJson(config, { replyCompactKeepReplies: value, defaultKeepTurns: value });
+      expect(loadSettings().replyCompactKeepReplies).toBe(1);
       expect(loadSettings().defaultKeepTurns).toBe(1);
     }
+  });
+
+  test("maps the deprecated keep-turns key to reply counts when no new key is set", () => {
+    writeJson(agentSettings, { "pi-vcc": { replyCompactKeepTurns: 7 } });
+    expect(loadSettings().replyCompactKeepReplies).toBe(7);
+    writeJson(agentSettings, { "pi-vcc": { replyCompactKeepTurns: 7, replyCompactKeepReplies: 2 } });
+    expect(loadSettings().replyCompactKeepReplies).toBe(2);
   });
 
   test("malformed JSON and non-object pi-vcc blocks do not break defaults", () => {
@@ -113,14 +120,15 @@ describe("reply compaction settings", () => {
     expect(loadSettings(project).replyCompactEnabled).toBe(true);
   });
 
-  test("scaffolding fills missing defaults without replacing valid stored values", () => {
-    writeJson(config, { replyCompactEnabled: true, replyCompactThreshold: 50 });
+  test("scaffolding migrates the old keep-turns value and fills new defaults", () => {
+    writeJson(config, { replyCompactEnabled: true, replyCompactThreshold: 50, replyCompactKeepTurns: 3 });
     scaffoldSettings();
     const value = JSON.parse(readFileSync(config, "utf8"));
     expect(value.replyCompactEnabled).toBe(true);
     expect(value.replyCompactThreshold).toBe(50);
     expect(value.defaultKeepTurns).toBe(1);
-    expect(value.replyCompactKeepTurns).toBe(0);
+    expect(value.replyCompactKeepReplies).toBe(3);
+    expect(value.replyCompactKeepTurns).toBeUndefined();
     expect(existsSync(agentSettings)).toBe(false);
   });
 });

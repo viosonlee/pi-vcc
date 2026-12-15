@@ -10,8 +10,7 @@ export interface PiVccCompactionDetails {
   willRetry?: boolean;
   /** Present only for reply-count compaction; reflects the persisted live snapshot. */
   replyRetention?: {
-    requestedKeepTurns: number;
-    keptUserTurns: number;
+    requestedKeepReplies: number;
     keptAssistantReplies: number;
     threshold: number;
   };
