@@ -4,6 +4,13 @@ All notable changes to `@sting8k/pi-vcc` are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.4]
+
+### Features
+
+- Added `/pi-vcc-update`, which checks the latest stable release tag on the public fork, installs that pinned release, and reloads Pi when the session is idle.
+- Reply-count auto-compaction now defaults to keeping 0 user turns (compact the whole live conversation). Configure `replyCompactKeepTurns` with any nonnegative safe integer to keep a tail.
+
 ## [0.14.3]
 
 ### Fixes

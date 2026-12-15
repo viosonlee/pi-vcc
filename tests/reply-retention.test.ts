@@ -65,6 +65,13 @@ describe("reply-count-bounded whole-turn retention", () => {
     expect(result.keptAssistantReplies).toBe(60);
   });
 
+  test("a configured threshold of 75 limits a three-turn tail to 60 replies", () => {
+    const result = resolveReplyCompactRetention(messages([10, 40, 30, 30]), 3, 75);
+    expect(result.keepUserTurns).toBe(2);
+    expect(result.keptAssistantReplies).toBe(60);
+    expect(result.threshold).toBe(75);
+  });
+
   test("supports any configured maximum, including explicit zero", () => {
     expect(resolveReplyCompactRetention(messages([10, 10, 10]), 0, 100).keepUserTurns).toBe(0);
     expect(resolveReplyCompactRetention(messages(Array(25).fill(1)), 20, 100).keepUserTurns).toBe(20);

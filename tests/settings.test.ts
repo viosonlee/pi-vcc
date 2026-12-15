@@ -29,11 +29,11 @@ afterEach(() => {
 const writeJson = (path: string, data: unknown) => writeFileSync(path, JSON.stringify(data));
 
 describe("reply compaction settings", () => {
-  test("defaults to disabled, threshold 100, three kept reply turns", () => {
+  test("defaults to disabled, threshold 100, and no kept reply turns", () => {
     const settings = loadSettings(project);
     expect(settings.replyCompactEnabled).toBe(false);
     expect(settings.replyCompactThreshold).toBe(100);
-    expect(settings.replyCompactKeepTurns).toBe(3);
+    expect(settings.replyCompactKeepTurns).toBe(0);
     expect(settings.defaultKeepTurns).toBe(1);
     expect(settings.smartKeepTail).toBe(true);
   });
@@ -76,7 +76,7 @@ describe("reply compaction settings", () => {
     expect(loadSettings(project).defaultKeepTurns).toBe(0);
     for (const value of [-1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1]) {
       writeJson(config, { replyCompactKeepTurns: value, defaultKeepTurns: value });
-      expect(loadSettings().replyCompactKeepTurns).toBe(3);
+      expect(loadSettings().replyCompactKeepTurns).toBe(0);
       expect(loadSettings().defaultKeepTurns).toBe(1);
     }
   });
@@ -120,7 +120,7 @@ describe("reply compaction settings", () => {
     expect(value.replyCompactEnabled).toBe(true);
     expect(value.replyCompactThreshold).toBe(50);
     expect(value.defaultKeepTurns).toBe(1);
-    expect(value.replyCompactKeepTurns).toBe(3);
+    expect(value.replyCompactKeepTurns).toBe(0);
     expect(existsSync(agentSettings)).toBe(false);
   });
 });

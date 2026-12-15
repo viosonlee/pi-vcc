@@ -21,7 +21,7 @@ const createState = (settings: PiVccSettings): ReplyCompactState => ({
   replyCompactThreshold: settings.replyCompactThreshold,
   replyCount: 0,
   // This is a maximum; the compaction hook can reduce it for a reply-heavy tail.
-  keepTurns: settings.replyCompactKeepTurns ?? 3,
+  keepTurns: settings.replyCompactKeepTurns ?? 0,
 });
 
 const isCountedReply = (message: { role?: string; stopReason?: string }): boolean =>

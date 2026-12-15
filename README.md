@@ -45,12 +45,12 @@ Or try without installing:
 pi -e https://github.com/sting8k/pi-vcc
 ```
 
-### This fork: v0.14.3
+### This fork: v0.14.4
 
-The reply-count feature is released on [viosonlee/pi-vcc](https://github.com/viosonlee/pi-vcc/tree/v0.14.3) as a Git tag, not as a new version of the upstream npm package:
+The reply-count feature is released on [viosonlee/pi-vcc](https://github.com/viosonlee/pi-vcc/tree/v0.14.4) as a Git tag, not as a new version of the upstream npm package:
 
 ```bash
-pi install git:github.com/viosonlee/pi-vcc@v0.14.3
+pi install git:github.com/viosonlee/pi-vcc@v0.14.4
 ```
 
 Before loading it, remove any other compaction extension (for example `pi remove npm:pi-smart-compact`) to avoid competing hooks. After installing in an existing Pi instance, use `/reload` or start a new session.
@@ -66,14 +66,15 @@ With the default kept tail, a small tail is grown automatically (see `smartKeepT
 
 ### Reply-count auto-compaction
 
-Opt in to compacting after a number of assistant replies, using the same deterministic VCC pipeline. By default, each reply-count trigger keeps at most the last **3 user turns**, including all assistant replies and tool results in those turns; smart keep does not grow this tail.
+Opt in to compacting after a number of assistant replies, using the same deterministic VCC pipeline. By default, each reply-count trigger keeps **0 user turns** and compacts the whole live conversation; set `replyCompactKeepTurns` to keep a configurable tail. When configured above 0, the trigger keeps at most that many user turns, including all assistant replies and tool results in those turns; smart keep does not grow this tail.
 
-If those 3 turns contain more assistant replies than the current threshold, try 2 turns, then 1. If even 1 turn exceeds it, summarize the whole live conversation and keep no raw tail. A tail with exactly the threshold is allowed: at threshold 100, 100 replies may stay, but 101 requires reducing the turns. The decision uses the live session snapshot, including the triggering reply and excluding already-compacted or context-edited-away messages. The notification shows how many turns VCC proposes to keep.
+If the configured tail contains more assistant replies than the current threshold, reduce it one user turn at a time. If even 1 turn exceeds it, summarize the whole live conversation and keep no raw tail. A tail with exactly the threshold is allowed: at threshold 100, 100 replies may stay, but 101 requires reducing the turns. The decision uses the live session snapshot, including the triggering reply and excluding already-compacted or context-edited-away messages. The notification shows how many turns VCC proposes to keep.
 
 If the chosen tail is within the reply limit but there is no older content to summarize, skip compaction instead of dropping that tail. This can happen with a single 100-reply user turn at threshold 100; a later trigger can compact all once that turn exceeds the limit.
 
 - `/pi-vcc-auto` toggles ON/OFF; `/pi-vcc-auto on` and `off` set it explicitly.
 - `/pi-vcc-auto 50` sets the threshold to 50 replies and enables it (positive integers only).
+- `/pi-vcc-update` checks the latest stable GitHub release, installs it, and reloads the extensions when Pi is idle.
 - `/pi-vcc-auto reset` recounts live assistant replies without changing the controls.
 
 While enabled, the status line shows `VCC-Auto: 18/100`. OFF hides it and pauses counting. ON resumes it. Completed assistant replies count, including tool calls. Aborted, failed and length-truncated responses are left to Pi’s recovery logic. The count follows the live context sent to the model: replies retained by compaction remain counted, and session start/resume/reload/fork, `/tree` navigation and `/pi-vcc-auto reset` recount the active branch.
@@ -190,7 +191,7 @@ Config lives at `pi-vcc-config.json` in Pi's agent directory (`~/.pi/agent`, or 
   "defaultKeepTurns": 1,
   "replyCompactEnabled": false,
   "replyCompactThreshold": 100,
-  "replyCompactKeepTurns": 3,
+  "replyCompactKeepTurns": 0,
   "debug": false,
   "skipForProviders": [],
   "skipCustomTypes": [],
@@ -204,7 +205,7 @@ Config lives at `pi-vcc-config.json` in Pi's agent directory (`~/.pi/agent`, or 
 - **`defaultKeepTurns`** *(default `1`)*: nonnegative integer, the base kept turns without explicit `keep:N`; smart keep can grow it. `0` compacts everything.
 - **`replyCompactEnabled`** *(default `false`)*: enable reply-count auto-compaction.
 - **`replyCompactThreshold`** *(default `100`)*: positive safe integer, assistant replies per trigger.
-- **`replyCompactKeepTurns`** *(default `3`)*: nonnegative safe integer, maximum kept user turns for a reply-count trigger (`0` compacts everything), bypassing smart keep. Start at this maximum and reduce it until the retained assistant replies do not exceed `replyCompactThreshold`. Normal VCC compactions still use `defaultKeepTurns` and `smartKeepTail`, and manual `keep:N` is not subject to this reply limit.
+- **`replyCompactKeepTurns`** *(default `0`)*: nonnegative safe integer, maximum kept user turns for a reply-count trigger (`0` compacts everything), bypassing smart keep. Start at this maximum and reduce it until the retained assistant replies do not exceed `replyCompactThreshold`. Normal VCC compactions still use `defaultKeepTurns` and `smartKeepTail`, and manual `keep:N` is not subject to this reply limit.
 - **`debug`** *(default `false`)*: write details of each compaction (message counts, cut, sections, token calibration) to `/tmp/pi-vcc-debug.json`.
 - **`skipForProviders`** *(default `[]`)*: providers for which pi-vcc steps aside, so another compaction extension can handle them. Compared case-insensitively with Pi's provider id (see `/model`; Grok is `xai`). Checked on every compaction; `/pi-vcc` always runs.
 - **`skipCustomTypes`** *(default `[]`)*: `customType` values of `custom_message` entries to leave out of the summary and of `vcc_recall`, for per-turn boilerplate other extensions inject (skill cards, guidance blocks). Exact, case-sensitive match; look for `"type":"custom_message"` in your session file to find the value. Only the summary input changes, not the cut.
@@ -217,7 +218,7 @@ For example, in `~/.pi/agent/settings.json` or `.pi/settings.json` (merge this b
   "pi-vcc": {
     "replyCompactEnabled": true,
     "replyCompactThreshold": 100,
-    "replyCompactKeepTurns": 3
+    "replyCompactKeepTurns": 0
   }
 }
 ```

@@ -154,11 +154,11 @@ describe("reply compaction lifecycle and status", () => {
     const result = h.finish({ entries: [custom], continue: true });
     expect(result.continue).toBeUndefined();
     expect(result.entries[0]).toEqual(custom);
-    expect(result.entries[1]).toMatchObject({ type: "compaction", firstKeptEntryId: "u3" });
-    expect(h.status()).toBe("VCC-Auto: 5/7");
+    expect(result.entries[1]).toMatchObject({ type: "compaction", firstKeptEntryId: null });
+    expect(h.status()).toBe("VCC-Auto: 0/7");
     expect(h.finish()).toBeUndefined();
     h.reply();
-    expect(h.status()).toBe("VCC-Auto: 6/7");
+    expect(h.status()).toBe("VCC-Auto: 1/7");
     expect(h.compactCalls).toHaveLength(0);
   });
 
@@ -498,6 +498,6 @@ describe("progressive reply-tail reduction in the compaction hook", () => {
     const h = harness({ replyCompactEnabled: true, replyCompactThreshold: 1 }, turnsWithReplies([3, 2]));
     h.reply();
     expect(h.finish().entries[0].firstKeptEntryId).toBeNull();
-    expect(h.notices.at(-1)?.message).toBe("VCC-Auto: keeping 0/3 user turns");
+    expect(h.notices.at(-1)?.message).toBe("VCC-Auto: keeping 0/0 user turns");
   });
 });
